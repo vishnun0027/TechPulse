@@ -14,10 +14,13 @@ class Settings(BaseSettings):
         "", description="API key for Groq Cloud (Required for Summarizer)"
     )
     groq_model: str = Field(
-        "llama-3.1-8b-instant", description="Model ID to use for summarization"
+        "openai/gpt-oss-20b", description="Groq model ID to use for summarization"
     )
     groq_research_model: str = Field(
-        "meta-llama/llama-4-scout-17b-16e-instruct", description="Model ID to use for deep-dive research"
+        "openai/gpt-oss-120b", description="Groq model ID to use for deep-dive research"
+    )
+    groq_fast_model: str = Field(
+        "openai/gpt-oss-20b", description="Groq model ID for fast checks (fact verification)"
     )
 
     # NVIDIA AI Settings
@@ -25,7 +28,10 @@ class Settings(BaseSettings):
         "", alias="NVIDIA_API_KEY", description="API key for NVIDIA API Catalog (Optional)"
     )
     nvidia_model: str = Field(
-        "meta/llama-3.3-70b-instruct", alias="NVIDIA_MODEL", description="Model ID to use for NVIDIA LLM"
+        "nvidia/nemotron-3.5-super-vl-120b-a12b", alias="NVIDIA_MODEL", description="Model ID to use for NVIDIA LLM"
+    )
+    nvidia_fast_model: str = Field(
+        "nvidia/nemotron-3.5-bolt-e4b", alias="NVIDIA_FAST_MODEL", description="NVIDIA model ID for fast checks (fact verification)"
     )
 
     # Supabase Settings (Backend Data & Auth)

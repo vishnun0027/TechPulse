@@ -130,8 +130,8 @@ def get_llm(model_role: str = "research", temperature: float = 0.1, api_key: str
         groq_model = settings.groq_model
         nvidia_model = settings.nvidia_model  # Fallback to Nemotron if using NVIDIA
     elif model_role == "fast":
-        groq_model = "llama-3.1-8b-instant"
-        nvidia_model = "meta/llama-3.1-8b-instruct"
+        groq_model = settings.groq_fast_model
+        nvidia_model = settings.nvidia_fast_model
     else:
         groq_model = settings.groq_research_model
         nvidia_model = settings.nvidia_model

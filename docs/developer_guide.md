@@ -40,8 +40,8 @@ The collector runs concurrently across all active RSS sources listed in the `rss
 - **Research Agent**: A LangGraph graph executing:
   1. Historical RAG context retrieval (`pgvector`).
   2. Web search context collection (`Tavily API`).
-  3. Context-enhanced summarization (`qwen/qwen3-32b`).
-  4. Factual verification check to audit and log hallucinations (`llama-3.1-8b-instant`).
+  3. Context-enhanced summarization (`NVIDIA_MODEL`, Groq fallback `GROQ_RESEARCH_MODEL`).
+  4. Factual verification check to audit and log hallucinations (`NVIDIA_FAST_MODEL`, Groq fallback `GROQ_FAST_MODEL`).
 
 ### 4. Distribution & Curation (`Composer` & `Delivery`)
 - **Dynamic Theming**: The Composer Agent assigns dynamic thematic groupings (e.g. "Generative AI", "Developer Tools") replacing hardcoded taxonomies.

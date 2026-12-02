@@ -74,7 +74,7 @@ RSS Feeds
 | Vector Index | pgvector HNSW on Supabase | Semantic dedup, novelty, RAG retrieval |
 | Pipeline Queue | Upstash Redis REST | `stream:raw` Redis Stream — decouples Collector from Enricher |
 | URL/Title Dedup Cache | Upstash Redis REST | `seen:{user_id}:{md5}` and `title:{user_id}:{slug}` keys with TTL |
-| AI Inference | Groq API | `llama-3.1-8b-instant` (summarizer), `qwen/qwen3-32b` (research agent) |
+| AI Inference | NVIDIA API Catalog (primary), Groq (fallback) | `nvidia/nemotron-3.5-super-vl-120b-a12b` → Groq `openai/gpt-oss-20b` (summarizer) / `openai/gpt-oss-120b` (research agent) |
 | Embeddings | Sentence-Transformers (local) | `all-mpnet-base-v2` → 768-dim vectors |
 
 ### Supabase Tables
@@ -404,7 +404,7 @@ supabase.rpc("match_articles", {
 
 ### 8.3 Node 2: `build_summary`
 
-**Model:** `qwen/qwen3-32b` (configured research model), temperature=0.1
+**Model:** `NVIDIA_MODEL` (Groq fallback `GROQ_RESEARCH_MODEL`), temperature=0.1
 
 **Historical coverage & search context assembled as:**
 ```
@@ -437,7 +437,7 @@ HUMAN: HISTORICAL COVERAGE:\n{history_context}\n\nWEB SEARCH CONTEXT:\n{web_cont
 
 ### 8.3.5 Node 3: `verify_facts`
 
-- Uses `llama-3.1-8b-instant` to check the generated summary and "why it matters" against the raw article source text.
+- Uses the fast model (`nvidia/nemotron-3.5-bolt-e4b`, Groq fallback `openai/gpt-oss-20b`) to check the generated summary and "why it matters" against the raw article source text.
 - If it detects hallucinated assertions or claims not in the source text, it logs the warning and appends a notice to the summary's delivery payload.
 
 ---
@@ -515,7 +515,7 @@ Stories:\n{article_titles_joined}"""  # first 8 article titles
 intro = groq_client.invoke(prompt).content.strip()
 ```
 
-Uses the same `llama-3.1-8b-instant` model (lower cost model is fine for a short intro).
+Uses the same summary model (lower cost model is fine for a short intro).
 
 ### 10.4 Breaking News Detection
 
@@ -612,7 +612,7 @@ Read up to 60 messages from Redis stream (summarizer-group)
   ↓ for each message (concurrent, semaphore=max_concurrency):
     1. Load user filter config (allowed/blocked/priority)
     2. Blocked keyword check → if blocked: ack message, skip
-    3. Call Groq LLM (llama-3.1-8b-instant, temp=0.3):
+    3. Call LLM (NVIDIA_MODEL with Groq GROQ_MODEL fallback, temp=0.3):
        Prompt includes: allowed_topics, title, source, content[:1500]
        Returns: score (0–10), summary, why_it_matters, topics[]
     4. Priority boost: if article topics intersect user priority list → +1.5 to score
@@ -802,7 +802,11 @@ LangGraph state that flows through the research graph:
 
 | Setting | Default | Effect |
 |---|---|---|
-| `groq_model` | `llama-3.1-8b-instant` | Model used by summarizer (fast, cheap) |
+| `nvidia_model` | `nvidia/nemotron-3.5-super-vl-120b-a12b` | Primary model (NVIDIA API Catalog) for summary/research |
+| `nvidia_fast_model` | `nvidia/nemotron-3.5-bolt-e4b` | Primary model for fact verification |
+| `groq_model` | `openai/gpt-oss-20b` | Groq fallback for summarizer |
+| `groq_research_model` | `openai/gpt-oss-120b` | Groq fallback for research agent |
+| `groq_fast_model` | `openai/gpt-oss-20b` | Groq fallback for fact verification |
 | `top_n_articles` | `12` | Max articles fetched per delivery run |
 | `dedup_ttl_days` | `7` | How long URL/title dedup keys live in Redis |
 | `collection_interval_days` | `14` | Freshness cutoff for RSS articles |

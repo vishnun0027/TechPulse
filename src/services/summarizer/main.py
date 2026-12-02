@@ -227,6 +227,7 @@ async def process_message(
                 content=d.get("content", ""),
                 source=d.get("source", ""),
                 allowed_topics=config.get("allowed", []),
+                user_id=user_id,
             )
 
             final_score = _calculate_score_and_boost(result, config)
