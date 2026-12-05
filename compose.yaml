@@ -1,0 +1,63 @@
+# TechPulse — production stack
+#
+#   api        FastAPI, published on 127.0.0.1:8089 only; reached via Cloudflare Tunnel
+#   scheduler  supercronic running the pipeline jobs (config/cron/crontab); no ports
+#   redis      dedup / embed cache / stream queue; no ports, compose network only
+#
+#   ./scripts/deploy.sh            build, migrate, start, health-check
+#   docker compose logs -f api
+
+name: techpulse
+
+x-app: &app
+  build: .
+  image: techpulse:latest
+  restart: unless-stopped
+  init: true
+  env_file:
+    - path: .env
+      required: true
+  environment:
+    REDIS_URL: redis://redis:6379/0   # always the in-stack Redis, whatever .env says
+  volumes:
+    - hf-cache:/home/app/.cache/huggingface
+  depends_on:
+    redis:
+      condition: service_healthy
+
+services:
+  api:
+    <<: *app
+    container_name: techpulse-api
+    ports:
+      - "127.0.0.1:8089:8089"
+
+  scheduler:
+    <<: *app
+    container_name: techpulse-scheduler
+    command: ["supercronic", "-passthrough-logs", "-prometheus-listen-address", "127.0.0.1:9746", "/app/config/cron/crontab"]
+    stop_grace_period: 120s
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9746/health', timeout=4)"]
+      interval: 60s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+  redis:
+    image: redis:7-alpine
+    container_name: techpulse-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--save", "300", "10"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    # No `ports:` — reachable only on the compose network.
+
+volumes:
+  hf-cache:
+  redis-data:

@@ -1,0 +1,15 @@
+# TechPulse scheduled jobs (run by supercronic in the `scheduler` container).
+# Times are UTC — same schedule as the former systemd timers.
+# supercronic never overlaps a job with a still-running copy of itself.
+
+# Fast collector sweep — every 3 hours
+0 */3 * * * pulse run collect
+
+# Full intelligence sequence — every 6 hours
+0 */6 * * * pulse run all
+
+# Weekly Hugging Face export — Sunday 00:00
+0 0 * * 0 pulse run hf-export --repo-id vishnun0027/techpulse-intelligence --private
+
+# Weekly purge & retention — Sunday 01:00
+0 1 * * 0 pulse run purge --days 90

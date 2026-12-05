@@ -84,7 +84,7 @@ jobs:
             # all other .env lines are left untouched).
             set_env() {
               [ -z "$2" ] && return 0
-              ENV_FILE=/home/vishnu/worklab/techpulse/.env
+              ENV_FILE=/home/vishnu/apps/techpulse/.env
               touch "$ENV_FILE"
               if grep -q "^$1=" "$ENV_FILE"; then
                 sed -i "s|^$1=.*|$1=$2|" "$ENV_FILE"
@@ -93,15 +93,15 @@ jobs:
               fi
               echo "Set $1=$2 in .env"
             }
-            mkdir -p /home/vishnu/worklab/techpulse
+            mkdir -p /home/vishnu/apps/techpulse
             set_env GROQ_MODEL "$GROQ_MODEL"
             set_env GROQ_RESEARCH_MODEL "$GROQ_RESEARCH_MODEL"
             set_env GROQ_FAST_MODEL "$GROQ_FAST_MODEL"
             set_env NVIDIA_MODEL "$NVIDIA_MODEL"
             set_env NVIDIA_FAST_MODEL "$NVIDIA_FAST_MODEL"
 
-            mkdir -p /home/vishnu/worklab/techpulse
-            cd /home/vishnu/worklab/techpulse
+            mkdir -p /home/vishnu/apps/techpulse
+            cd /home/vishnu/apps/techpulse
             if [ ! -d .git ]; then
               git init
               git remote add origin https://github.com/vishnun0027/TechPulse.git

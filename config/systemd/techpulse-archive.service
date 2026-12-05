@@ -1,9 +1,0 @@
-[Unit]
-Description=TechPulse Weekly Hugging Face Export
-After=network.target
-
-[Service]
-Type=oneshot
-WorkingDirectory=/home/vishnu/worklab/techpulse
-EnvironmentFile=/home/vishnu/worklab/techpulse/.env
-ExecStart=/home/vishnu/.local/bin/uv run pulse run hf-export --repo-id vishnun0027/techpulse-intelligence --private

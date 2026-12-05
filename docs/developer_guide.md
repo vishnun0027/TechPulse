@@ -87,27 +87,23 @@ A Redis-backed rate-limiting middleware limits public requests on the `/click` a
 
 ## ⚙️ Operations & Production Deployment
 
-In production, the API server and scheduled task timers run under the systemd user manager (`systemctl --user`). The API runs locally on port `8089` and is exposed securely using a **Cloudflare Tunnel** (`cloudflared`):
-1. Routes requests to `https://pulse-api.nullnex.com`.
-2. Hides the VM's public IP address entirely.
-3. Automatically provides and renews edge SSL/HTTPS certificates.
+In production TechPulse runs as a Docker Compose stack ([compose.yaml](file://../compose.yaml)) on an OCI ARM64 VM (`~/apps/techpulse`):
+- **`api`**: FastAPI, published on `127.0.0.1:8089` only.
+- **`scheduler`**: [supercronic](https://github.com/aptible/supercronic) running the pipeline jobs in [config/cron/crontab](file://../config/cron/crontab) (UTC).
+- **`redis`**: dedup keys, embedding cache and the `stream:raw` queue; no published ports, AOF persistence on the `redis-data` volume.
+
+The API is exposed via a **Cloudflare Tunnel** (`https://pulse-api.nullnex.com` -> `http://localhost:8089`); no firewall ports are opened. The real client IP is read from the `CF-Connecting-IP` header. Secrets live in `.env` on the server (never committed; see `.env.example`).
 
 ### Automated CI/CD
 The project is deployed automatically to the production VM via GitHub Actions when changes are merged into `main`. The workflow is located at [.github/workflows/ci-cd.yml](file://../.github/workflows/ci-cd.yml).
 
 ### Unified Deployment Script
-All deployment steps are encapsulated in [scripts/deploy.sh](file://../scripts/deploy.sh):
-- **Dependencies**: Runs `uv sync --frozen` to prepare the isolated virtual environment.
-- **Database Migrations**: Runs `uv run python scripts/migrate.py` to keep database schema up to date.
-- **Systemd User Configuration**: Templates the service and timer files dynamically (replacing absolute directories and omitting explicit User/Group boundaries for systemd --user manager mode) and copies them to `~/.config/systemd/user/`.
-- **Linger Activation**: Keeps user services alive after the SSH session disconnects.
-- **Service Management**: Restarts `techpulse-collector.timer`, `techpulse-pulse.timer`, `techpulse-archive.timer`, `techpulse-keepalive.timer`, `techpulse-purge.timer`, and `techpulse-api.service`.
-- **Health Check**: Runs a health loop against `http://localhost:8089/health` to verify success.
+[scripts/deploy.sh](file://../scripts/deploy.sh) builds the image, starts Redis, runs `scripts/migrate.py` in a one-off container, recreates the stack and health-checks `http://127.0.0.1:8089/health`.
 
-To trigger a manual deploy on the VM, execute:
 ```bash
-chmod +x scripts/deploy.sh
 ./scripts/deploy.sh
+docker compose ps
+docker compose logs -f api scheduler
 ```
 
 ---
