@@ -1,66 +1,56 @@
-import jwt
-import sys
-import os
-from fastapi import Header, HTTPException, status
 from typing import Optional
+
+from fastapi import Header, HTTPException, status
 from loguru import logger
-from shared.config import settings
+from supabase_auth.errors import AuthApiError
 
-def get_current_user_id(
-    authorization: Optional[str] = Header(None),
-    x_user_id: Optional[str] = Header(None)
-) -> str:
+from shared.db import supabase
+
+# Supabase Auth statuses that mean "this token is not valid"
+_REJECTED_TOKEN_STATUSES = {400, 401, 403, 404}
+
+
+def get_current_user_id(authorization: Optional[str] = Header(None)) -> str:
     """
-    Dependency that extracts and verifies the user_id from the 'Authorization' Bearer JWT token.
-    Falls back to 'X-User-Id' header in test/development environments.
+    Returns the user_id of the Supabase access token in the 'Authorization' header.
+
+    Supabase Auth verifies the token, so signing key rotation, expiry and deleted
+    users are handled there. There is deliberately no fallback for tests or
+    development: a caller-supplied user id must never be trusted.
     """
-    # Check if we are running in a test, pytest, or development sandbox environment
-    is_sandbox = (
-        not settings.jwt_secret
-        or "sqlite" in settings.database_url
-        or "pytest" in sys.modules
-        or "PYTEST_CURRENT_TEST" in os.environ
-    )
-
-    if not authorization or not authorization.startswith("Bearer "):
-        if is_sandbox and x_user_id:
-            logger.debug(f"Auth fallback: using X-User-Id header: {x_user_id}")
-            return x_user_id
-
-        logger.warning("Request missing or invalid Authorization header")
+    scheme, _, token = (authorization or "").partition(" ")
+    token = token.strip()
+    # An empty token must stop here: get_user("") would use the client's own session.
+    if scheme.lower() != "bearer" or not token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authorization Bearer token is required.",
         )
 
     try:
-        parts = authorization.split(" ")
-        if len(parts) != 2:
-            raise jwt.InvalidTokenError("Token format must be Bearer <token>")
-        token = parts[1]
-
-        secret = settings.jwt_secret or settings.encryption_key
-        if not secret:
-            logger.error("JWT_SECRET is not configured on the server")
+        response = supabase.auth.get_user(token)
+    except AuthApiError as e:
+        if e.status in _REJECTED_TOKEN_STATUSES:
+            logger.warning(f"Rejected access token: {e.code or e.status}")
             raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Auth configuration error."
-            )
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or expired authentication token.",
+            ) from e
+        logger.error(f"Supabase Auth error while verifying token: {e.status}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication service unavailable.",
+        ) from e
+    except Exception as e:
+        logger.error(f"Could not verify token with Supabase Auth: {type(e).__name__}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication service unavailable.",
+        ) from e
 
-        payload = jwt.decode(token, secret, algorithms=["HS256"])
-        user_id = payload.get("sub") or payload.get("user_id")
-        if not user_id:
-            raise jwt.InvalidTokenError("Token payload missing subject/user_id claim")
-        return str(user_id)
-    except jwt.ExpiredSignatureError:
-        logger.warning("Token signature has expired")
+    if not response or not response.user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token has expired."
+            detail="Invalid or expired authentication token.",
         )
-    except jwt.InvalidTokenError as e:
-        logger.warning(f"Invalid token: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid authentication token."
-        )
+    return str(response.user.id)

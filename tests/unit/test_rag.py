@@ -1,5 +1,6 @@
 import os
 os.environ["GROQ_API_KEY"] = "mock-key"
+import pytest
 from fastapi.testclient import TestClient
 from unittest.mock import MagicMock, patch
 from api.main import app
@@ -7,6 +8,14 @@ from langchain_core.messages import AIMessage
 
 client = TestClient(app, raise_server_exceptions=True)
 TEST_USER_ID = "ab05c507-fd62-44c4-80de-c1b2ae4f0bf2"
+
+
+@pytest.fixture(autouse=True)
+def signed_in_user():
+    """Supabase Auth accepts the test token as TEST_USER_ID."""
+    with patch("api.deps.supabase") as mock_supabase:
+        mock_supabase.auth.get_user.return_value.user.id = TEST_USER_ID
+        yield
 
 @patch("shared.redis_client.get_cached_rag", return_value=None)
 @patch("shared.redis_client.set_cached_rag")
@@ -41,7 +50,7 @@ def test_rag_search_success(mock_get_llm, mock_supabase, mock_embed, mock_set_ca
     )
     mock_get_llm.return_value = mock_llm_instance
 
-    headers = {"X-User-Id": TEST_USER_ID}
+    headers = {"Authorization": "Bearer test-token"}
     response = client.post("/search/rag", json={"query": "Tell me about AI agents"}, headers=headers)
 
     assert response.status_code == 200
@@ -76,7 +85,7 @@ def test_rag_search_no_articles(mock_supabase, mock_embed, mock_set_cache, mock_
     mock_rpc_res.execute.return_value.data = []
     mock_supabase.rpc.return_value = mock_rpc_res
 
-    headers = {"X-User-Id": TEST_USER_ID}
+    headers = {"Authorization": "Bearer test-token"}
     response = client.post("/search/rag", json={"query": "Non-existent topic"}, headers=headers)
 
     assert response.status_code == 200
@@ -86,5 +95,5 @@ def test_rag_search_no_articles(mock_supabase, mock_embed, mock_set_cache, mock_
 
 def test_rag_search_unauthorized():
     response = client.post("/search/rag", json={"query": "Test query"})
-    # Should require x-user-id header
+    # Should require a Bearer token
     assert response.status_code == 401

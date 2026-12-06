@@ -67,7 +67,7 @@ TechPulse Pro uses **Supabase Row Level Security (RLS)** to ensure data isolatio
 
 ## 🌐 REST API Router
 
-FastAPI server exposing pipeline triggers, user statistics, configuration updates, and interactive cited semantic search. All endpoints require `X-User-Id` request header validations for tenant isolation.
+FastAPI server exposing pipeline triggers, user statistics, configuration updates, and interactive cited semantic search. All endpoints except `/health` and the signed `/click` and `/action` links require an `Authorization: Bearer <Supabase access token>` header. Supabase Auth verifies the token, and the user id is taken from it.
 A Redis-backed rate-limiting middleware limits public requests on the `/click` and `/action` endpoints to a maximum of **30 requests per minute per IP**.
 
 ### Endpoints:

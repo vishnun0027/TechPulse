@@ -84,7 +84,7 @@ uv run pulse filter clear
     curl -X 'POST' \
       'http://localhost:8000/search/rag' \
       -H 'Content-Type: application/json' \
-      -H 'x-user-id: <your-user-id>' \
+      -H 'Authorization: Bearer <your-supabase-access-token>' \
       -d '{
       "query": "What are the latest breakthroughs in AI agents?"
     }'
