@@ -1,4 +1,5 @@
 import os
+import tempfile
 import pandas as pd
 from loguru import logger
 from huggingface_hub import HfApi
@@ -63,7 +64,11 @@ def export_to_hf(repo_id: str, is_private: bool = True):
     Excludes sensitive user information and raw large content.
     """
     logger.info(f"Starting export to Hugging Face dataset: {repo_id}...")
-    temp_file = "techpulse_intelligence_archive.parquet"
+    # Write to the system temp dir: the working directory (/app in Docker) is
+    # read-only for the non-root container user.
+    temp_file = os.path.join(
+        tempfile.gettempdir(), "techpulse_intelligence_archive.parquet"
+    )
 
     try:
         data = _fetch_export_articles()
