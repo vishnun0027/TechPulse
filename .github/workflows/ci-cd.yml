@@ -78,6 +78,7 @@ jobs:
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
           port: 22
+          command_timeout: 30m   # first image builds (torch) take >10m
           envs: GROQ_MODEL,GROQ_RESEARCH_MODEL,GROQ_FAST_MODEL,NVIDIA_MODEL,NVIDIA_FAST_MODEL
           script: |
             set -e
