@@ -33,6 +33,7 @@ dependencies = [
     "redis>=5.0.1",
     "langgraph>=0.2.2",
     "sentence-transformers>=5.4.1",
+    "torch>=2.0",
     "psycopg2-binary>=2.9.12",
     "huggingface-hub>=0.28.1",
     "pandas>=2.2.0",
@@ -73,3 +74,12 @@ ignore = []
 
 [tool.ruff.lint.pylint]
 max-statements = 50
+
+# CPU-only PyTorch on Linux: the server has no GPU, and the default build adds several GB of NVIDIA libraries
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]

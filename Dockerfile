@@ -28,10 +28,11 @@ ADD --chmod=755 \
 WORKDIR /app
 
 # Dependencies first (cached layer), pinned by uv.lock
-COPY pyproject.toml uv.lock README.md ./
+COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 
 # Then the project itself
+COPY README.md ./
 COPY src ./src
 COPY scripts ./scripts
 COPY migrations ./migrations
