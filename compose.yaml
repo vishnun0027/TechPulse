@@ -17,6 +17,8 @@ x-app: &app
   env_file:
     - path: .env
       required: true
+    - path: ../healthchecks.env   # HC_PING_KEY for failure alerts, shared by all apps
+      required: false
   environment:
     REDIS_URL: redis://redis:6379/0   # always the in-stack Redis, whatever .env says
   volumes:

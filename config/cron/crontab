@@ -3,13 +3,13 @@
 # supercronic never overlaps a job with a still-running copy of itself.
 
 # Fast collector sweep — every 3 hours
-0 */3 * * * pulse run collect
+0 */3 * * * python scripts/cron_ping.py techpulse-collect pulse run collect
 
 # Full intelligence sequence — every 6 hours
-0 */6 * * * pulse run all
+0 */6 * * * python scripts/cron_ping.py techpulse-pipeline pulse run all
 
 # Weekly Hugging Face export — Sunday 00:00
-0 0 * * 0 pulse run hf-export --repo-id vishnun0027/techpulse-intelligence --private
+0 0 * * 0 python scripts/cron_ping.py techpulse-hf-export pulse run hf-export --repo-id vishnun0027/techpulse-intelligence --private
 
 # Weekly purge & retention — Sunday 01:00
-0 1 * * 0 pulse run purge --days 90
+0 1 * * 0 python scripts/cron_ping.py techpulse-purge pulse run purge --days 90

@@ -14,7 +14,7 @@ from services.enricher import embedder, deduplicator, novelty, clusterer
 from services.ranker import scorer
 from services.agents.research_agent import build_research_agent
 from services.agents.composer_agent import compose_digest
-from services.collector.main import collect
+from services.collector.main import CollectionError, collect
 from services.delivery.main import deliver
 from shared.redis_client import read_from_group, acknowledge_message, ensure_group_exists
 from shared.config import settings
@@ -92,7 +92,7 @@ async def _research_and_persist_article(
     msg_id: str, article: dict, novelty_score: float, event_id: str,
     classification: str, pii_scan_status: str, pii_entities_found: List[str],
     config: Dict[str, Any], quality: float, interest_score: float
-) -> bool:
+) -> bool | None:
     result = await loop.run_in_executor(None, agent.invoke, {
         "article_text": content, "article_title": title, "user_id": user_id, "embedding": embedding
     })
@@ -100,7 +100,7 @@ async def _research_and_persist_article(
         rprint(f"[red]RESEARCH FAILED: {title[:40]}... (Skipping)[/red]")
         log_rejection(user_id, title, source, url, heuristic_score, f"Research Failed: {result.get('summary', 'Unknown error')}")
         acknowledge_message(summarizer_main.GROUP_NAME, msg_id)
-        return False
+        return None
 
     ai_topics = result.get("topics", [])
     ai_score = result.get("score")
@@ -145,7 +145,7 @@ async def _research_and_persist_article(
 
     if not article_id:
         logger.error(f"Failed to save processed article: {title}")
-        return False
+        return None
 
     save_data_compliance_metadata(
         article_id=article_id,
@@ -161,7 +161,8 @@ async def _research_and_persist_article(
 
 async def process_article_v2(
     db: Any, msg: Dict[str, Any], agent: Any, GROQ_API_KEY: str, semaphore: asyncio.Semaphore
-) -> bool:
+) -> bool | None:
+    """Returns True if the article was saved, False if it was filtered out, None on an error."""
     art, msg_id = msg["data"], msg["id"]
     user_id, title, source, url = art.get("user_id"), art.get("title", "Untitled"), art.get("source", "Unknown"), art.get("source_url", "")
 
@@ -234,7 +235,11 @@ async def process_article_v2(
                     logger.warning(f"Retry {retries}/3 for message {msg_id}")
             except Exception as re:
                 logger.error(f"Failed to handle DLQ process: {re}")
-            return False
+            return None
+
+
+class PipelineError(Exception):
+    """Part of the pipeline failed. Raised after the remaining stages have run."""
 
 
 async def _run_enrichment_stage(db: Any, GROQ_API_KEY: str, limit: int) -> None:
@@ -252,6 +257,11 @@ async def _run_enrichment_stage(db: Any, GROQ_API_KEY: str, limit: int) -> None:
 
     success_count = sum(1 for r in results if r)
     rprint(f"[bold green]Enrichment batch complete: {success_count}/{len(messages)} articles processed.[/bold green]")
+
+    # Single failures are normal; mostly failures means the LLM or the database is down
+    error_count = sum(1 for r in results if r is None)
+    if error_count >= 3 and error_count > success_count:
+        raise PipelineError(f"{error_count} articles failed, only {success_count} were processed")
 
 
 async def _run_delivery_stage(db: Any) -> None:
@@ -279,12 +289,24 @@ async def run_all_async(db: Any, limit: int = 50) -> None:
 
     ensure_group_exists(summarizer_main.GROUP_NAME)
     console.rule("[dim]Stage 1: Collect", align="left")
-    await loop.run_in_executor(None, collect)
+    errors = []
+    try:
+        await loop.run_in_executor(None, collect)
+    except CollectionError as e:
+        logger.error(f"Collection failed: {e}")
+        errors.append(str(e))
 
     console.rule("[dim]Stage 2-5: Personal Intelligence Enhancement", align="left")
-    await _run_enrichment_stage(db, GROQ_API_KEY, limit)
+    try:
+        await _run_enrichment_stage(db, GROQ_API_KEY, limit)
+    except PipelineError as e:
+        logger.error(f"Enrichment failed: {e}")
+        errors.append(str(e))
 
     console.rule("[dim]Stage 6: Multi-Channel Delivery", align="left")
     await _run_delivery_stage(db)
+
+    if errors:
+        raise PipelineError("; ".join(errors))
 
     rprint("\n[bold green]Full TechPulse V2 pipeline sequence complete.[/bold green]")

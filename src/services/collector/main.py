@@ -157,6 +157,10 @@ async def _collect_source(sem: asyncio.Semaphore, client: httpx.AsyncClient, src
             return 0, 0
 
 
+class CollectionError(Exception):
+    """No source delivered any entries."""
+
+
 async def collect_async() -> None:
     """Async core of the collection service."""
     logger.info("Starting collection (Async)...")
@@ -175,6 +179,8 @@ async def collect_async() -> None:
 
     logger.success(f"Collection complete - {total_queued} queued, {total_skipped} skipped")
     log_telemetry("collector", {"total_sources": len(sources), "queued": total_queued, "skipped": total_skipped})
+    if not total_queued and not total_skipped:
+        raise CollectionError(f"None of {len(sources)} sources delivered any entries")
 
 
 def collect() -> None:

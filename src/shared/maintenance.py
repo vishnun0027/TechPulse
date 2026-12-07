@@ -71,6 +71,7 @@ def purge_old_data(days: int = 90):
         )
     except Exception as e:
         logger.error(f"Purge failed: {e}")
+        raise
 
 
 async def reset():
