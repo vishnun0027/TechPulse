@@ -1,9 +1,10 @@
+import time
 import httpx
 import urllib.parse
 import hmac
 import hashlib
 from datetime import datetime, timedelta, timezone
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
 from collections import defaultdict
 from loguru import logger
 from shared.config import settings
@@ -16,6 +17,17 @@ from shared.db import (
 )
 from shared.redis_client import redis, STREAM_RAW
 from shared.dlp import dlp_scan_and_scrub
+
+# Discord rejects messages over 2000 characters; the margin leaves room for the user's name
+DISCORD_LIMIT = 1900
+MAX_INTRO = 1000
+MAX_POST_ATTEMPTS = 5
+MAX_RATE_LIMIT_WAIT = 30.0
+
+
+class DeliveryError(Exception):
+    """A webhook did not accept a message. Raised after all users have been handled."""
+
 
 # Theme Configuration is now handled dynamically by the AI in the Summarizer stage.
 
@@ -42,6 +54,12 @@ def group_by_themes(articles: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, 
         if len(grouped[theme]) < 10:
             grouped[theme].append(a)
     return grouped
+
+
+def _shorten(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1].rstrip() + "…" if limit > 0 else ""
 
 
 # ── Payload Builders ──────────────────────────────────────────────────────────
@@ -168,21 +186,50 @@ def slack_payload(
     return {"blocks": blocks}
 
 
+def _discord_entry(
+    number: int, title: str, score: Any, summary: str, insight: str, url: str, click_url: str, actions: str
+) -> str:
+    """Formats one article, shortened so that it always fits in a single Discord message."""
+    insight_label = "\n> **Insight:** " if insight else ""
+    title = _shorten(title, 200)
+
+    def build(summary: str, insight: str) -> str:
+        return f"{head}\n> {summary}{insight_label}{insight}{tail}\n\n"
+
+    # Very long article URLs: drop the tracking and feedback links, then the link itself
+    for head, tail in (
+        (f"**{number}. [{title}](<{click_url}>)** (Score: {score})", f"\n> Actions: {actions}"),
+        (f"**{number}. [{title}](<{url}>)** (Score: {score})", ""),
+        (f"**{number}. {title}** (Score: {score})", ""),
+    ):
+        room = DISCORD_LIMIT - len(build("", ""))
+        if room >= 200:
+            break
+
+    # Each text gets half of the room, plus whatever the other one leaves unused
+    short_summary = _shorten(summary, max(room // 2, room - len(insight)))
+    return build(short_summary, _shorten(insight, room - len(short_summary)))
+
+
 def discord_payload_chunks(
     grouped_articles: Dict[str, List[Dict[str, Any]]], user_id: str, intro: Optional[str] = None
-) -> List[Dict[str, Any]]:
-    """Generates Discord Markdown payloads, split into chunks to stay under character limits."""
+) -> List[Tuple[Dict[str, Any], List[str]]]:
+    """
+    Generates Discord Markdown payloads, split into chunks to stay under character limits.
+    Each payload comes with the source URLs of the articles it contains.
+    """
     chunks = []
+    urls: List[str] = []
     current = "# TechPulse Smart Digest\n\n"
     if intro:
-        current += f"*{intro}*\n\n---\n"
+        current += f"*{_shorten(intro, MAX_INTRO)}*\n\n---\n"
     total_count = sum(len(v) for v in grouped_articles.values())
 
     for theme, articles in grouped_articles.items():
-        theme_header = f"## {theme}\n"
-        if len(current) + len(theme_header) > 1900:
-            chunks.append({"content": current})
-            current = theme_header
+        theme_header = f"## {_shorten(theme, 100)}\n"
+        if len(current) + len(theme_header) > DISCORD_LIMIT:
+            chunks.append(({"content": current}, urls))
+            current, urls = theme_header, []
         else:
             current += theme_header
 
@@ -192,11 +239,6 @@ def discord_payload_chunks(
             scrubbed_summary = dlp_scan_and_scrub(a.get("summary", "") or "", "discord_summary", user_id).scrubbed_text
             scrubbed_insight = dlp_scan_and_scrub(a.get("why_it_matters", "") or "", "discord_insight", user_id).scrubbed_text
 
-            insight = (
-                f"\n> **Insight:** {scrubbed_insight}"
-                if scrubbed_insight
-                else ""
-            )
             a_id = a.get("id", "")
             orig_url = a.get("source_url", "#")
             encoded_url = urllib.parse.quote(orig_url)
@@ -216,28 +258,28 @@ def discord_payload_chunks(
 
             actions = f"[👍 Like]({like_url}) | [👎 Dislike]({dislike_url}) | [📌 Save]({save_url})"
 
-            entry = (
-                f"**{i}. [{scrubbed_title}](<{click_url}>)** (Score: {a['score']})\n"
-                f"> {scrubbed_summary}{insight}\n"
-                f"> Actions: {actions}\n\n"
+            entry = _discord_entry(
+                i, scrubbed_title, a["score"], scrubbed_summary, scrubbed_insight, orig_url, click_url, actions
             )
-            if len(current) + len(entry) > 1900:
-                chunks.append({"content": current})
-                current = entry
+            if len(current) + len(entry) > DISCORD_LIMIT:
+                chunks.append(({"content": current}, urls))
+                current, urls = entry, []
             else:
                 current += entry
+            urls.append(orig_url)
 
     if current:
-        chunks.append({"content": current})
+        chunks.append(({"content": current}, urls))
 
     # Add Stats Footer to the last chunk
     lag = _get_summarizer_lag()
     footer = f"\n---\n**System Health**: {total_count} articles | {lag} items in processing queue"
 
-    if len(chunks[-1]["content"]) + len(footer) < 1950:
-        chunks[-1]["content"] += footer
+    last_payload = chunks[-1][0]
+    if len(last_payload["content"]) + len(footer) <= DISCORD_LIMIT:
+        last_payload["content"] += footer
     else:
-        chunks.append({"content": footer})
+        chunks.append(({"content": footer}, []))
 
     return chunks
 
@@ -272,9 +314,41 @@ def _get_delivery_data(target_user_id: Optional[str] = None, digest: Optional[Di
     return articles_by_user
 
 
-def _deliver_to_user_webhooks(client: httpx.Client, user_id: str, profile: dict, content: Any, digest: Optional[dict]) -> int:
-    """Helper to handle webhook delivery to a single user (Slack + Discord). Returns count delivered."""
-    user_name = profile.get("full_name") or "Tech Explorer"
+def _post(client: httpx.Client, url: str, payload: dict) -> Tuple[Optional[str], bool]:
+    """
+    Posts to a webhook, waiting and retrying when rate limited.
+    Returns (error, whether the next message is worth trying). The error never
+    contains the webhook URL, because anyone who has that URL can post to the channel.
+    """
+    for attempt in range(1, MAX_POST_ATTEMPTS + 1):
+        try:
+            response = client.post(url, json=payload, timeout=10)
+        except Exception as e:
+            return type(e).__name__, False
+        if response.is_success:
+            return None, True
+        if response.status_code != 429 or attempt == MAX_POST_ATTEMPTS:
+            break
+        try:
+            wait = float(response.headers.get("Retry-After", 2))
+        except ValueError:
+            wait = 2.0
+        if wait > MAX_RATE_LIMIT_WAIT:
+            break
+        time.sleep(max(wait, 0.5))
+    # 400 means this message was refused; anything else also affects the next one
+    return f"HTTP {response.status_code}", response.status_code == 400
+
+
+def _deliver_to_user_webhooks(
+    client: httpx.Client, user_id: str, profile: dict, content: Any, digest: Optional[dict]
+) -> Tuple[int, List[str]]:
+    """
+    Sends one user's articles to Slack and Discord. Articles that no channel
+    accepted stay undelivered, so the next run sends them again.
+    Returns the number of delivered articles and the errors.
+    """
+    user_name = (profile.get("full_name") or "Tech Explorer")[:50]
 
     if digest:
         grouped = digest["sections"]
@@ -283,40 +357,53 @@ def _deliver_to_user_webhooks(client: httpx.Client, user_id: str, profile: dict,
         grouped = group_by_themes(content)
         intro = None
 
-    total_to_send = sum(len(v) for v in grouped.values())
-    logger.info(f"Delivering {total_to_send} articles to {user_name} ({user_id})...")
+    all_urls = [a["source_url"] for theme_list in grouped.values() for a in theme_list]
+    logger.info(f"Delivering {len(all_urls)} articles to {user_name} ({user_id})...")
 
     slack_url = profile.get("slack_webhook_url")
     discord_url = profile.get("discord_webhook_url")
 
     if not slack_url and not discord_url:
         logger.info(f"User {user_id} has no webhooks configured.")
-        return 0
+        return 0, []
+
+    accepted: set[str] = set()
+    errors: List[str] = []
 
     if slack_url:
-        payload = slack_payload(grouped, user_id, intro=intro)
+        payload = slack_payload(grouped, user_id, intro=_shorten(intro, MAX_INTRO) if intro else None)
         payload["blocks"][0]["text"]["text"] = f"Hi {user_name}, here is your TechPulse Digest"
-        try:
-            client.post(slack_url, json=payload, timeout=10).raise_for_status()
+        error, _ = _post(client, slack_url, payload)
+        if error:
+            errors.append(f"Slack: {error}")
+        else:
+            # Only article blocks have a button; the last articles may have been cut off
+            sent = sum("accessory" in block for block in payload["blocks"])
+            accepted.update(all_urls[:sent])
             logger.success(f"Slack (User {user_id})")
-        except Exception as e:
-            logger.error(f"Slack failed for {user_id}: {e}")
 
     if discord_url:
         chunks = discord_payload_chunks(grouped, user_id, intro=intro)
-        if chunks:
-            chunks[0]["content"] = chunks[0]["content"].replace("Smart Digest", f"Digest for {user_name}")
-        for i, chunk in enumerate(chunks):
-            try:
-                client.post(discord_url, json=chunk, timeout=10).raise_for_status()
-                logger.success(f"Discord chunk {i + 1}/{len(chunks)} (User {user_id})")
-            except Exception as e:
-                logger.error(f"Discord chunk {i + 1} failed for {user_id}: {e}")
+        first = chunks[0][0]
+        first["content"] = first["content"].replace("Smart Digest", f"Digest for {user_name}", 1)
+        for i, (payload, urls) in enumerate(chunks, 1):
+            error, keep_going = _post(client, discord_url, payload)
+            if error:
+                errors.append(f"Discord message {i}/{len(chunks)}: {error}")
+                if not keep_going:
+                    break
+            else:
+                accepted.update(urls)
+                logger.success(f"Discord chunk {i}/{len(chunks)} (User {user_id})")
 
-    delivered_urls = [a["source_url"] for theme_list in grouped.values() for a in theme_list]
-    mark_as_delivered(delivered_urls, user_id)
-    update_source_delivery(delivered_urls, user_id)
-    return len(delivered_urls)
+    for error in errors:
+        logger.error(f"Delivery failed for {user_id}: {error}")
+
+    delivered_urls = [u for u in all_urls if u in accepted]
+    if delivered_urls:
+        mark_as_delivered(delivered_urls, user_id)
+        update_source_delivery(delivered_urls, user_id)
+    return len(delivered_urls), errors
 
 
 def deliver(
@@ -341,6 +428,7 @@ def deliver(
         profiles_list = get_tenant_profiles()
     tenant_profiles = {p["user_id"]: p for p in profiles_list}
     total_delivered_count = 0
+    errors: List[str] = []
 
     with httpx.Client(timeout=15.0) as client:
         for user_id, content in articles_by_user.items():
@@ -349,13 +437,16 @@ def deliver(
                 logger.warning(f"User {user_id} has articles but no profile, skipping.")
                 continue
 
-            delivered_count = _deliver_to_user_webhooks(client, user_id, profile, content, digest)
+            delivered_count, user_errors = _deliver_to_user_webhooks(client, user_id, profile, content, digest)
             total_delivered_count += delivered_count
+            errors.extend(user_errors)
 
     log_telemetry(
         "delivery",
         {"count": total_delivered_count, "users_reached": len(articles_by_user)},
     )
+    if errors:
+        raise DeliveryError("; ".join(errors))
 
 
 if __name__ == "__main__":

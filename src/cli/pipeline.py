@@ -15,7 +15,7 @@ from services.ranker import scorer
 from services.agents.research_agent import build_research_agent
 from services.agents.composer_agent import compose_digest
 from services.collector.main import CollectionError, collect
-from services.delivery.main import deliver
+from services.delivery.main import DeliveryError, deliver
 from shared.redis_client import read_from_group, acknowledge_message, ensure_group_exists
 from shared.config import settings
 from shared.db import save_article, log_rejection, get_source_quality, get_filter_config, save_data_compliance_metadata
@@ -270,13 +270,22 @@ async def _run_delivery_stage(db: Any) -> None:
     delivery_targets = [p["user_id"] for p in profiles]
     loop = asyncio.get_running_loop()
 
+    errors = []
     for user_id in delivery_targets:
         digest = await loop.run_in_executor(None, compose_digest, db, summarizer_main.get_llm(), user_id)
-        if not digest.get("empty"):
-            await loop.run_in_executor(None, deliver, None, digest)
-            rprint(f"[green]Digest delivered to user {user_id}[/green]")
+        if digest.get("error"):
+            errors.append("Could not compose a digest")  # details are already logged
+        elif not digest.get("empty"):
+            try:
+                await loop.run_in_executor(None, deliver, None, digest)
+                rprint(f"[green]Digest delivered to user {user_id}[/green]")
+            except DeliveryError as e:
+                errors.append(str(e))
         else:
             rprint(f"[yellow]No items above delivery threshold for user {user_id}[/yellow]")
+
+    if errors:
+        raise PipelineError("; ".join(errors))
 
 
 async def run_all_async(db: Any, limit: int = 50) -> None:
@@ -304,7 +313,11 @@ async def run_all_async(db: Any, limit: int = 50) -> None:
         errors.append(str(e))
 
     console.rule("[dim]Stage 6: Multi-Channel Delivery", align="left")
-    await _run_delivery_stage(db)
+    try:
+        await _run_delivery_stage(db)
+    except PipelineError as e:
+        logger.error(f"Delivery failed: {e}")
+        errors.append(str(e))
 
     if errors:
         raise PipelineError("; ".join(errors))
