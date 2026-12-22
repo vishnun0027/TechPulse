@@ -22,3 +22,7 @@ techpulse-ai.code-workspace
 *.pem
 *.key
 secrets/
+# Database backups and test artefacts
+backups/
+*.dump
+tests/.heartbeat-test

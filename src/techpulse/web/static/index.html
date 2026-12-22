@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>TechPulse</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563eb'/%3E%3Cpath d='M5 17h6l3-8 4 15 3-7h6' fill='none' stroke='white' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar" id="topbar" hidden>
+    <div class="topbar-inner">
+      <a class="brand" href="#/dashboard">
+        <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7"/><path d="M5 17h6l3-8 4 15 3-7h6"/></svg>
+        <span>TechPulse</span>
+      </a>
+      <nav class="nav" id="nav" aria-label="Main">
+        <a href="#/dashboard" data-page="dashboard">Dashboard</a>
+        <a href="#/feeds" data-page="feeds">Feeds</a>
+        <a href="#/interests" data-page="interests">Interests</a>
+        <a href="#/articles" data-page="articles">Articles</a>
+        <a href="#/runs" data-page="runs">Runs</a>
+        <a href="#/settings" data-page="settings">Settings</a>
+      </nav>
+      <button class="btn ghost small" id="logout" type="button">Sign out</button>
+    </div>
+  </header>
+  <main id="app" class="container" aria-live="polite">
+    <p class="muted loading">Loading…</p>
+  </main>
+  <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+</body>
+</html>

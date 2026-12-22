@@ -1,77 +1,68 @@
-from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+"""Delivery invariants carried over from the previous version: every message fits,
+every article is included, and only accepted articles count as delivered."""
+
+from types import SimpleNamespace as NS
 
 import httpx
 import pytest
 
-from cli import pipeline
-from services.delivery import main as delivery
+from techpulse.pipeline import deliver
+from techpulse.pipeline.compose import Digest
 
 DISCORD = "https://discord.test/webhook-secret"
 SLACK = "https://slack.test/webhook-secret"
 
 
-@pytest.fixture(autouse=True)
-def isolated():
-    """No database, Redis or waiting."""
-    with (
-        patch.object(delivery, "dlp_scan_and_scrub", lambda text, *_: SimpleNamespace(scrubbed_text=text)),
-        patch.object(delivery, "_get_summarizer_lag", return_value=0),
-        patch.object(delivery, "update_source_delivery"),
-        patch.object(delivery, "log_telemetry"),
-        patch.object(delivery.time, "sleep"),
-        patch.object(delivery.settings, "encryption_key", "test-key"),
-    ):
-        yield
+def article(n: int, text: int = 900, url: int = 0, score: float = 4.0) -> dict:
+    return {"id": f"id-{n}", "title": f"Title {n}", "summary": "s" * text, "why_it_matters": "w" * text,
+            "url": f"https://example.com/{n}" + "/x" * url, "score": score}
 
 
-def article(n: int, text: int = 900, url: int = 0) -> dict:
-    return {
-        "id": n,
-        "title": f"Title {n}",
-        "summary": "s" * text,
-        "why_it_matters": "w" * text,
-        "source_url": f"https://example.com/{n}" + "/x" * url,
-        "score": 4.0,
-    }
+def cfg(slack="", discord="", base="https://pulse.example.com"):
+    return NS(general=NS(public_base_url=base, display_name="Vee"),
+              delivery=NS(slack_webhook_url=slack, discord_webhook_url=discord),
+              pipeline=NS(breaking_threshold=8.0))
 
 
-def send(handler, articles: list, **webhooks) -> tuple[list, list]:
-    """Returns (URLs marked as delivered, errors)."""
-    digest = {"sections": {"AI": articles}, "intro": "Intro"}
-    with (
-        patch.object(delivery, "mark_as_delivered") as mark,
-        httpx.Client(transport=httpx.MockTransport(handler)) as client,
-    ):
-        _, errors = delivery._deliver_to_user_webhooks(client, "u1", webhooks, digest, digest)
-    return (mark.call_args.args[0] if mark.called else []), errors
+def send(handler, articles, **channels):
+    digest = Digest(sections={"AI": articles}, intro="Intro", articles=articles)
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        return deliver.send(client, digest, cfg(**channels), sleep=lambda _s: None)
+
+
+def ok(request):
+    return httpx.Response(204)
 
 
 @pytest.mark.parametrize("text", [0, 100, 900, 5000])
 @pytest.mark.parametrize("url", [0, 70, 400, 3000])
 def test_every_message_fits_and_every_article_is_included(text, url):
     articles = [article(n, text, url) for n in range(12)]
-    chunks = delivery.discord_payload_chunks({"AI": articles}, "u1", intro="i" * 5000)
-    assert all(0 < len(payload["content"]) <= delivery.DISCORD_LIMIT for payload, _ in chunks)
-    assert [u for _, urls in chunks for u in urls] == [a["source_url"] for a in articles]
-    for payload, urls in chunks:
-        assert payload["content"].count("Title ") == len(urls)
+    links = deliver.Links("https://pulse.example.com")
+    chunks = deliver.discord_payload_chunks({"AI": articles}, links, "i" * 5000, "Vee", 0)
+    assert all(0 < len(payload["content"]) <= deliver.DISCORD_LIMIT for payload, _ in chunks)
+    assert [i for _, ids in chunks for i in ids] == [a["id"] for a in articles]
+    for payload, ids in chunks:
+        assert payload["content"].count("Title ") == len(ids)
 
 
-def test_accepted_articles_are_marked():
-    articles = [article(n) for n in range(3)]
-    marked, errors = send(lambda r: httpx.Response(204), articles, discord_webhook_url=DISCORD)
-    assert marked == [a["source_url"] for a in articles]
-    assert errors == []
+def test_accepted_articles_are_returned():
+    articles = [article(n) for n in range(5)]
+    ids, errors = send(ok, articles, discord=DISCORD)
+    assert ids == [a["id"] for a in articles] and errors == []
 
 
-def test_only_the_rejected_article_stays_undelivered():
-    articles = [article(n) for n in range(3)]
-    marked, errors = send(
-        lambda r: httpx.Response(400 if b"Title 1" in r.content else 204), articles, discord_webhook_url=DISCORD
-    )
-    assert marked == [articles[0]["source_url"], articles[2]["source_url"]]
-    assert len(errors) == 1
+def test_only_the_rejected_message_stays_undelivered():
+    articles = [article(n, text=900) for n in range(6)]
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(400 if len(calls) == 2 else 204)
+
+    ids, errors = send(handler, articles, discord=DISCORD)
+    assert errors and "Discord message 2/" in errors[0]
+    assert 0 < len(ids) < len(articles)
 
 
 def test_dead_webhook_marks_nothing_and_stops():
@@ -81,58 +72,64 @@ def test_dead_webhook_marks_nothing_and_stops():
         calls.append(request)
         return httpx.Response(404)
 
-    marked, errors = send(handler, [article(n) for n in range(3)], discord_webhook_url=DISCORD)
-    assert marked == []
-    assert len(calls) == 1
-    assert "webhook-secret" not in str(errors)
+    ids, errors = send(handler, [article(n) for n in range(6)], discord=DISCORD)
+    assert ids == [] and len(calls) == 1 and "HTTP 404" in errors[0]
+    assert "webhook-secret" not in errors[0]
 
 
 def test_connection_error_marks_nothing():
     def handler(request):
-        raise httpx.ConnectError(f"cannot reach {request.url}")
+        raise httpx.ConnectError("boom")
 
-    marked, errors = send(handler, [article(1)], discord_webhook_url=DISCORD)
-    assert marked == []
-    assert errors and "webhook-secret" not in str(errors)
+    ids, errors = send(handler, [article(1)], slack=SLACK)
+    assert ids == [] and errors == ["Slack: ConnectError"]
 
 
 def test_rate_limit_is_retried():
-    responses = iter([httpx.Response(429, headers={"Retry-After": "1"})])
-    marked, errors = send(
-        lambda r: next(responses, httpx.Response(204)), [article(1)], discord_webhook_url=DISCORD
-    )
-    assert marked == [article(1)["source_url"]]
-    assert errors == []
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(429, headers={"Retry-After": "1"}) if len(calls) == 1 else httpx.Response(204)
+
+    ids, errors = send(handler, [article(1)], slack=SLACK)
+    assert ids == ["id-1"] and errors == [] and len(calls) == 2
 
 
 def test_slack_success_counts_when_discord_fails():
-    marked, errors = send(
-        lambda r: httpx.Response(200 if "slack" in r.url.host else 500),
-        [article(1)],
-        slack_webhook_url=SLACK,
-        discord_webhook_url=DISCORD,
-    )
-    assert marked == [article(1)["source_url"]]
-    assert len(errors) == 1
+    def handler(request):
+        return httpx.Response(200 if request.url.host == "slack.test" else 500)
+
+    ids, errors = send(handler, [article(n, text=10) for n in range(3)], slack=SLACK, discord=DISCORD)
+    assert ids == ["id-0", "id-1", "id-2"] and len(errors) == 1
 
 
 def test_articles_cut_from_slack_stay_undelivered():
-    articles = [article(n) for n in range(60)]
-    marked, _ = send(lambda r: httpx.Response(200), articles, slack_webhook_url=SLACK)
-    assert 0 < len(marked) < 50
-    assert marked == [a["source_url"] for a in articles[: len(marked)]]
+    articles = [article(n, text=10) for n in range(60)]
+    ids, errors = send(ok, articles, slack=SLACK)
+    assert errors == [] and 0 < len(ids) < 60
+    assert ids == [a["id"] for a in articles[: len(ids)]]
 
 
-@pytest.mark.parametrize("first", [delivery.DeliveryError("HTTP 404"), {"empty": True, "error": "LLM down"}])
-async def test_one_failed_user_does_not_block_the_next_but_fails_the_job(first):
-    ok = {"empty": False}
-    compose_error = isinstance(first, dict)
-    with (
-        patch("shared.db.get_tenant_profiles", return_value=[{"user_id": "a"}, {"user_id": "b"}]),
-        patch.object(pipeline.summarizer_main, "get_llm"),
-        patch.object(pipeline, "compose_digest", side_effect=[first if compose_error else ok, ok]),
-        patch.object(pipeline, "deliver", side_effect=[None] if compose_error else [first, None]) as deliver,
-        pytest.raises(pipeline.PipelineError),
-    ):
-        await pipeline._run_delivery_stage(MagicMock())
-    assert deliver.call_count == (1 if compose_error else 2)
+def test_slack_payload_respects_block_limit():
+    links = deliver.Links("https://pulse.example.com")
+    payload = deliver.slack_payload({"AI": [article(n, 10) for n in range(80)]}, links, "Intro", "Vee", 3)
+    assert len(payload["blocks"]) <= 50
+    assert "3 waiting" in payload["blocks"][-1]["elements"][0]["text"]
+
+
+def test_links_are_signed_and_plain_without_public_url():
+    a = article(1)
+    tracked = deliver.Links("https://pulse.example.com")
+    assert tracked.click(a).startswith("https://pulse.example.com/articles/id-1/click?redirect=https%3A%2F%2F")
+    assert "token=" in tracked.action(a, "saved")
+    plain = deliver.Links("")
+    assert not plain.tracked and plain.click(a) == a["url"]
+    chunks = deliver.discord_payload_chunks({"AI": [a]}, plain, None, "Vee", 0)
+    assert "Like" not in chunks[0][0]["content"]
+
+
+def test_breaking_articles_are_marked():
+    links = deliver.Links("")
+    text = deliver.discord_payload_chunks({"AI": [article(1, 10, score=9.0)]}, links, None, "Vee", 0, 8.0)[0][0]
+    assert "BREAKING: Title 1" in text["content"]

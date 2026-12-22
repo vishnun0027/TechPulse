@@ -8,6 +8,7 @@ venv
 tests
 docs
 assets
+backups
 **/__pycache__
 **/*.py[cod]
 .pytest_cache
@@ -15,4 +16,6 @@ assets
 .DS_Store
 *.key
 *.pem
+*.dump
 secrets
+EXECUTION_PLAN.md

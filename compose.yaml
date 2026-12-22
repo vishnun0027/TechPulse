@@ -1,11 +1,12 @@
-# TechPulse — production stack
+# TechPulse: single-user, self-hosted stack
 #
-#   api        FastAPI, published on 127.0.0.1:8089 only; reached via Cloudflare Tunnel
-#   scheduler  supercronic running the pipeline jobs (config/cron/crontab); no ports
-#   redis      dedup / embed cache / stream queue; no ports, compose network only
+#   db      Postgres 17 + pgvector; the only stateful service; no published ports
+#   app     web UI and API on 127.0.0.1:8089 (put Cloudflare Tunnel or a reverse proxy in front)
+#   worker  scheduler and job runner
 #
-#   ./scripts/deploy.sh            build, migrate, start, health-check
-#   docker compose logs -f api
+#   ./scripts/deploy.sh       build, start, health-check
+#   ./scripts/backup.sh       dump the database to ./backups
+#   docker compose logs -f worker
 
 name: techpulse
 
@@ -17,49 +18,55 @@ x-app: &app
   env_file:
     - path: .env
       required: true
-    - path: ../healthchecks.env   # HC_PING_KEY for failure alerts, shared by all apps
+    - path: ../healthchecks.env   # optional shared HC_PING_KEY
       required: false
   environment:
-    REDIS_URL: redis://redis:6379/0   # always the in-stack Redis, whatever .env says
+    # The password is passed separately; Postgres clients read PGPASSWORD.
+    DATABASE_URL: postgresql://techpulse@db:5432/techpulse
+    PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
   volumes:
     - hf-cache:/home/app/.cache/huggingface
   depends_on:
-    redis:
+    db:
       condition: service_healthy
 
 services:
-  api:
+  db:
+    image: pgvector/pgvector:pg17
+    container_name: techpulse-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: techpulse
+      POSTGRES_USER: techpulse
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U techpulse -d techpulse"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    shm_size: 128mb
+    # No `ports:`; reachable only on the compose network.
+
+  app:
     <<: *app
-    container_name: techpulse-api
+    container_name: techpulse-app
     ports:
       - "127.0.0.1:8089:8089"
 
-  scheduler:
+  worker:
     <<: *app
-    container_name: techpulse-scheduler
-    command: ["supercronic", "-passthrough-logs", "-prometheus-listen-address", "127.0.0.1:9746", "/app/config/cron/crontab"]
+    container_name: techpulse-worker
+    command: ["pulse", "worker"]
     stop_grace_period: 120s
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9746/health', timeout=4)"]
+      test: ["CMD", "pulse", "worker-health"]
       interval: 60s
-      timeout: 5s
-      start_period: 20s
+      timeout: 10s
+      start_period: 60s
       retries: 3
 
-  redis:
-    image: redis:7-alpine
-    container_name: techpulse-redis
-    restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes", "--save", "300", "10"]
-    volumes:
-      - redis-data:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
-      timeout: 3s
-      retries: 5
-    # No `ports:` — reachable only on the compose network.
-
 volumes:
+  pg-data:
   hf-cache:
-  redis-data:
