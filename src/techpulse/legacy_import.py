@@ -4,8 +4,10 @@ Reads one user's feeds, topics, display name, webhooks, articles with embeddings
 and feedback. The source database is only read. Safe to run more than once.
 """
 
+import re
 from typing import Any
 
+import psycopg
 from loguru import logger
 from psycopg.types.json import Jsonb
 
@@ -17,6 +19,42 @@ BATCH = 200
 
 class ImportErrorWithHint(RuntimeError):
     pass
+
+
+IPV6_HINT = (
+    "The old database host resolved to an IPv6 address, and Docker networks usually have no IPv6. "
+    "Use the Supabase Session pooler instead: in the Supabase dashboard open Connect, copy the "
+    "Session pooler string (host aws-0-<region>.pooler.supabase.com, port 5432, user postgres.<project-ref>), "
+    "fill in your database password, set it as LEGACY_DATABASE_URL in .env, run `docker compose up -d`, then "
+    "`docker compose exec app pulse import-legacy`."
+)
+
+
+_SERVER_ADDRESS = re.compile(r'connection to server at "([^"]+)"')
+
+
+def connection_hint(error: Exception) -> str:
+    """A message for a failed connection to the old database. libpq messages name the host and
+    port but never the password."""
+    text = str(error)
+    detail = " ".join(text.split())[:300]
+    unreachable = "Network is unreachable" in text or "Cannot assign requested address" in text
+    address = _SERVER_ADDRESS.search(text)
+    if unreachable and address and ":" in address.group(1):
+        return f"Could not reach the old database over IPv6 ({detail}). {IPV6_HINT}"
+    if unreachable:
+        return (f"Could not reach the old database ({detail}). "
+                "Check the host in LEGACY_DATABASE_URL and the server's network.")
+    if "password authentication failed" in text:
+        return "The old database rejected the password. Copy the connection string again from the Supabase dashboard."
+    return f"Could not connect to the old database: {detail}"
+
+
+def _connect_source(source_url: str) -> psycopg.Connection:
+    try:
+        return db.connect(source_url, connect_timeout=15)
+    except psycopg.OperationalError as e:
+        raise ImportErrorWithHint(connection_hint(e)) from None
 
 
 def _pick_user(src: Any, user_id: str | None) -> str:
@@ -44,7 +82,7 @@ def _webhook(src: Any, value: str | None, key: str) -> str:
 
 def run(source_url: str, user_id: str | None = None, encryption_key: str = "") -> dict[str, int]:
     counts = {"feeds": 0, "articles": 0, "feedback": 0}
-    with db.connect(source_url) as src:
+    with _connect_source(source_url) as src:
         uid = _pick_user(src, user_id)
         logger.info(f"Importing data of user {uid}")
         profile = src.execute(

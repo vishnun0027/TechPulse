@@ -40,6 +40,15 @@ Version 2 keeps its data in a bundled Postgres instead of Supabase, and is confi
    - imports your feeds, topics, display name, webhooks, analysed articles (with embeddings and their original IDs) and feedback from the old database. The old database is only read.
 3. Open the UI and check the dashboard's Configuration panel.
 
+If the import reports that the old database is unreachable over IPv6, your `DATABASE_URL` uses Supabase's direct host or its dedicated pooler. Both are IPv6-only, and Docker networks usually have no IPv6. In the Supabase dashboard open **Connect**, copy the **Session pooler** string (host `aws-0-<region>.pooler.supabase.com`, port 5432, user `postgres.<project-ref>`), fill in your database password, set it as `LEGACY_DATABASE_URL` in `.env`, then run:
+
+```bash
+docker compose up -d
+docker compose exec app pulse import-legacy
+```
+
+Until an import succeeds, every deploy tries it again.
+
 If the old database had more than one user, the import stops and lists them. Choose one:
 
 ```bash
@@ -119,6 +128,7 @@ It asks for confirmation. It then stops `app` and `worker`, replaces the `techpu
 | Analyse fails with AI errors | Use *Test connection* on both providers. Check the dashboard's AI failure count; 401 or 403 means a bad key, 404 a wrong model name, and 429 a rate limit (lower *Parallel AI calls*). |
 | No digest arrives | The pipeline only delivers articles scored *ready*. Check that Delivery has a channel (*Test connection* sends a test message) and that the last run of *Full pipeline* succeeded. |
 | Digest buttons do not record anything | Set the Public URL, and make sure it reaches the app from the internet. |
+| Import fails: "unreachable over IPv6" | Use the Supabase Session pooler URL; see [Upgrading](#upgrading-from-techpulse-1x-supabase). |
 | App will not start: migration error | The log names the failed statement. Restore the last backup, or fix the database and redeploy. |
 | Out of memory during analysis | The embedding model needs about 500 MB. Add swap or memory, or lower *Articles analysed per pipeline run*. |
 
