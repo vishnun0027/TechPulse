@@ -1,62 +1,38 @@
-PYTHONPATH=src
+# Local development helpers. Production runs in Docker (see compose.yaml).
+.PHONY: install serve worker migrate run status test lint up down logs backup
 
-.PHONY: collect summarize deliver pipeline monitor dashboard test reset
+install:
+	uv sync
 
-## Run individual services
-collect:
-	PYTHONPATH=$(PYTHONPATH) uv run python -m services.collector.main
+serve:
+	uv run pulse serve --reload
 
-summarize:
-	PYTHONPATH=$(PYTHONPATH) uv run python -m services.summarizer.main
+worker:
+	uv run pulse worker
 
-deliver:
-	PYTHONPATH=$(PYTHONPATH) uv run python -m services.delivery.main
+migrate:
+	uv run pulse migrate
 
-## Run the full pipeline
-pipeline: collect summarize deliver
+run:          ## make run JOB=pipeline
+	uv run pulse run $(JOB)
 
-# ── UNIFIED CLI (pulse) ───────────────────────────────────────────────────────
-pulse:
-	PYTHONPATH=$(PYTHONPATH) uv run python -m cli.user $(ARGS)
+status:
+	uv run pulse status
 
-pulse-login:
-	PYTHONPATH=$(PYTHONPATH) uv run python -m cli.user login
+test:         ## set TEST_DATABASE_URL to also run the integration tests
+	uv run pytest -q
 
-pulse-status:
-	PYTHONPATH=$(PYTHONPATH) uv run python -m cli.user status
+lint:
+	uvx ruff check src/ tests/
 
-pulse-collect:
-	PYTHONPATH=$(PYTHONPATH) uv run python -m cli.user run collect
+up:
+	./scripts/deploy.sh
 
-pulse-summarize:
-	PYTHONPATH=$(PYTHONPATH) uv run python -m cli.user run summarize
+down:
+	docker compose down
 
-pulse-deliver:
-	PYTHONPATH=$(PYTHONPATH) uv run python -m cli.user run deliver
+logs:
+	docker compose logs -f --tail 100
 
-pulse-all:
-	PYTHONPATH=$(PYTHONPATH) uv run python -m cli.user run all
-
-pulse-tenants:
-	PYTHONPATH=$(PYTHONPATH) uv run python -m cli.user tenants list
-
-## API Server
-api:
-	PYTHONPATH=$(PYTHONPATH) uv run uvicorn api.main:app --host 0.0.0.0 --port 8000 --reload
-
-## Monitoring
-monitor:
-	PYTHONPATH=$(PYTHONPATH) uv run python -m shared.monitor --live
-
-
-## Testing
-test:
-	PYTHONPATH=$(PYTHONPATH) uv run pytest
-
-## CI/CD Pipeline
-cicd:
-	@./scripts/cicd.sh
-
-## Maintenance
-reset:
-	PYTHONPATH=$(PYTHONPATH) uv run python -m shared.maintenance reset --confirm
+backup:
+	./scripts/backup.sh

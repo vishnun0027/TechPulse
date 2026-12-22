@@ -13,16 +13,25 @@ jobs:
     name: Continuous Integration (Tests & Lint)
     runs-on: ubuntu-latest
 
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: techpulse_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
     env:
-      # Dummy values so modules can import without crashing.
-      # All real I/O is mocked inside the test suite.
-      DATABASE_URL: "sqlite:///./test.db"
-      GROQ_API_KEY: "ci-dummy-key"
-      SUPABASE_URL: "https://ci-dummy.supabase.co"
-      SUPABASE_KEY: "ci-dummy-key"
-      TELEGRAM_BOT_TOKEN: "0000000000:ci-dummy-token"
-      TELEGRAM_ALLOWED_CHAT_ID: "123456789"
-      EMBED_SERVER_URL: "http://localhost:8080"
+      # Integration tests run against this disposable database; nothing else is real.
+      TEST_DATABASE_URL: "postgresql://postgres@localhost:5432/techpulse_test"
+      PGPASSWORD: postgres
 
     steps:
       - name: Checkout Code
@@ -48,13 +57,13 @@ jobs:
             ${{ runner.os }}-uv-
 
       - name: Install Dependencies
-        run: uv sync
+        run: uv sync --frozen
 
       - name: Lint with Ruff
-        run: uvx ruff check src/ tests/ --ignore E501
+        run: uvx ruff check src/ tests/
 
       - name: Run Tests
-        run: uv run pytest tests/unit/ -v --tb=short
+        run: uv run pytest -v --tb=short
 
   cd:
     name: Continuous Deployment (Deploy on VM)
