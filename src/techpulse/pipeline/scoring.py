@@ -14,7 +14,6 @@ WEIGHTS = {
     "priority_boost": 0.05,
     "semantic_interest_score": 0.15,
 }
-HEURISTIC_BASE_RELEVANCE = 4.0  # stands in for the LLM score before the LLM is asked
 
 
 @dataclass

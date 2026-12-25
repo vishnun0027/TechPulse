@@ -139,14 +139,15 @@ def process(ctx: StageContext, signals: BatchSignals, row: dict, page_client: ht
         interest = sc.cosine(vector, signals.liked) - sc.cosine(vector, signals.disliked)
         tracked_hit = sc.contains_any(text_lower, cfg.interests.allowed)
         priority_hit = sc.contains_any(text_lower, cfg.interests.priority)
-        heuristic = sc.compute_final_score(sc.RankSignals(
-            base_relevance=sc.HEURISTIC_BASE_RELEVANCE, novelty_score=nov, source_quality=quality,
-            topic_match=0.6 if tracked_hit else 0.4, priority_boost=1.0 if priority_hit else 0.0,
-            semantic_interest_score=interest,
+        # The best score the article could reach if the AI gave it full marks, a full topic match and a
+        # priority topic. Only articles that cannot pass even then skip the AI call.
+        best_case = sc.compute_final_score(sc.RankSignals(
+            base_relevance=10.0, novelty_score=nov, source_quality=quality,
+            topic_match=1.0, priority_boost=1.0, semantic_interest_score=interest,
         ))
         signals_extra = {"novelty": nov, "quality": quality}
-        if heuristic < p.delivery_threshold:
-            return _reject(article_id, "low heuristic score", heuristic, q, signals_extra)
+        if best_case < p.delivery_threshold:
+            return _reject(article_id, "low heuristic score", best_case, q, signals_extra)
 
         analysis = research.analyze(ctx.get_llm(), cfg, title, content, q, title_only=title_only)
         topics_lower = {t.lower() for t in analysis.topics}
