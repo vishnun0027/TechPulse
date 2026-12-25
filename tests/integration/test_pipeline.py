@@ -150,6 +150,29 @@ def test_enrich_rejects_short_blocked_and_duplicate_articles(clean_db, fake_llm)
     assert rows["Same story again"]["reject_reason"].startswith("duplicate")
 
 
+def test_high_threshold_still_asks_the_ai_and_hopeless_articles_skip_it(clean_db, fake_llm, monkeypatch):
+    monkeypatch.setattr(enrich, "novelty", lambda q: 0.3)  # typical once there is history; empty DBs give 1.0
+    queue(clean_db, "Strong LLM paper", "llm " + distinct("strong"))
+    queue(clean_db, "Weak LLM post", "llm " + distinct("weak"))
+    llm = fake_llm(analysis={
+        "Strong LLM": {"score": 10.0, "summary": "S", "why_it_matters": "W", "topics": ["LLM"]},
+        "Weak LLM": {"score": 1.0, "summary": "S", "why_it_matters": "W", "topics": ["Marketing"]},
+    })
+    # A typical article's signals put it well under 5 before the AI is asked; it must still be asked.
+    stats = enrich.run(ctx(llm, interests={"allowed": ["LLM"], "priority": ["LLM"]},
+                           pipeline={"delivery_threshold": 5.0}))
+    rows = articles(clean_db)
+    assert rows["Strong LLM paper"]["status"] == "ready" and rows["Strong LLM paper"]["score"] >= 5.0
+    assert rows["Weak LLM post"]["reject_reason"] == "low score after analysis"
+    assert stats["ready"] == 1 and llm.calls.count("analysis") == 2
+
+    queue(clean_db, "Anything at all", distinct("any"))
+    llm = fake_llm()
+    enrich.run(ctx(llm, pipeline={"delivery_threshold": 10.0}))
+    assert articles(clean_db)["Anything at all"]["reject_reason"] == "low heuristic score"
+    assert "analysis" not in llm.calls
+
+
 def test_thin_entries_use_the_article_page_or_the_title(clean_db, fake_llm, article_pages):
     queue(clean_db, "Gemini 4 is helping scientists plan experiments", "")
     queue(clean_db, "Lyria 4 turns music generation into co-production", "")
