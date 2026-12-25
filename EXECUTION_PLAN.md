@@ -1,6 +1,6 @@
 # TechPulse: Architecture Review and Execution Plan
 
-Status: implemented (phases 1 to 6). Date: 2026-12-22.
+Status: implemented and deployed (phases 1 to 6). Date: 2026-12-22; deployment status updated 2026-12-25.
 Scope: turn TechPulse from a half-built multi-tenant SaaS into a single-user, self-hosted personal application with a configuration UI.
 
 This document is the roadmap. Each phase ends with acceptance criteria that must hold before the next phase starts. Section numbers follow the deliverables list of the review brief.
@@ -13,7 +13,7 @@ This document is the roadmap. Each phase ends with acceptance criteria that must
 | 3 Backend | Done | `src/techpulse/`; no Supabase, Redis or LangChain imports remain |
 | 4 UI | Done | `src/techpulse/web/`; checked in headless Chrome: sign-in, every page, validation errors, save, secret masking (the API never returns secret values), feed add, Run now, run details, dark mode |
 | 5 Testing | Done | 158 tests (unit and integration against Postgres 16 with pgvector 0.6.2); ruff clean; old packages removed, along with Supabase, Redis, LangChain, LangGraph, Groq SDK, keyring, PyJWT, pandas and tenacity |
-| 6 Deployment | Done, not yet run on a Docker host | Dockerfile, compose, `deploy.sh` (including the one-time legacy import), backup and restore scripts, CI with a pgvector service, docs. The image build and the backup and restore scripts could not be run in the development environment (no Docker); the first deploy is their first run. |
+| 6 Deployment | Done and running in production | Dockerfile, compose, `deploy.sh` (including the one-time legacy import), backup and restore scripts, CI with a pgvector service, docs. The CD pipeline built the image and deployed it; `app` and `worker` pass their health checks. The legacy import first failed because the Supabase direct host is IPv6-only and Docker networks have no IPv6; it succeeded through the Supabase Session pooler, and `pulse status` shows every feed and article. A backup followed by a test restore passed on the production host. |
 
 User-facing documentation: [README](README.md), [architecture](docs/architecture.md), [configuration](docs/configuration.md), [operations](docs/operations.md).
 
@@ -678,7 +678,7 @@ The integration suite is the main safety net: the old tests mocked Supabase call
 
 | Risk or trade-off | Mitigation |
 |---|---|
-| Self-hosting the database moves backups to the owner | Backup script verifies each dump with `pg_restore --list`; documented host cron line; restore script. Test a restore once after the first deploy. |
+| Self-hosting the database moves backups to the owner | Backup script verifies each dump with `pg_restore --list`; documented host cron line; restore script. A test restore passed on the production host after the first deploy. |
 | Legacy import misses data | Import is idempotent and read-only on the source, prints counts per table, keeps article IDs; Supabase stays available until the owner pauses it |
 | Using the real LLM score changes which articles pass the thresholds | Rejected rows keep their scores and reasons, and thresholds are editable in the UI, so tuning takes minutes |
 | Removing PII scrubbing | It only ever touched public RSS text; owner secrets are now encrypted at rest |
