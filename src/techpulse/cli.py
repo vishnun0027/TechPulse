@@ -10,7 +10,10 @@ from rich.table import Table
 
 from techpulse import __version__, db
 
-app = typer.Typer(name="pulse", help="TechPulse: your personal tech news pipeline.", no_args_is_help=True)
+# Tracebacks never show local variables: they can hold connection strings and keys, and deploy
+# output ends up in CI logs.
+app = typer.Typer(name="pulse", help="TechPulse: your personal tech news pipeline.", no_args_is_help=True,
+                  pretty_exceptions_show_locals=False)
 feeds_app = typer.Typer(help="Manage feeds.", no_args_is_help=True)
 topics_app = typer.Typer(help="Manage interests.", no_args_is_help=True)
 app.add_typer(feeds_app, name="feeds")
