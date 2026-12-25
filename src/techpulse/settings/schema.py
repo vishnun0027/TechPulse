@@ -113,6 +113,8 @@ GROUPS: tuple[Group, ...] = (
             Field("discord_webhook_url", "Discord webhook", "url", "", env=("DISCORD_WEBHOOK_URL",),
                   secret=True, placeholder="https://discord.com/api/webhooks/..."),
             Field("digest_size", "Articles per digest", "int", 12, env=("TOP_N_ARTICLES",), min=1, max=40),
+            Field("max_per_source", "Max articles per source", "int", 3, min=1, max=40,
+                  help="Keeps one busy feed from filling the digest. Extra articles wait for a later digest."),
         ),
     ),
     Group(
@@ -126,7 +128,8 @@ GROUPS: tuple[Group, ...] = (
             Field("max_concurrency", "Parallel AI calls", "int", 3, env=("MAX_CONCURRENCY",), min=1, max=16,
                   help="Raise only if your provider's rate limit allows it."),
             Field("min_content_chars", "Minimum article text (characters)", "int", 200, min=0, max=5000,
-                  help="Shorter feed entries are rejected as too thin to analyse."),
+                  help="Shorter feed entries are read from the article page; if that fails, "
+                       "they are scored from the title alone."),
             Field("delivery_threshold", "Delivery threshold (0 to 10)", "float", 3.5,
                   env=("DELIVERY_THRESHOLD",), min=0, max=10,
                   help="Articles scoring below this are rejected. Check rejected articles before changing it."),

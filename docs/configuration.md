@@ -67,6 +67,7 @@ Any OpenAI-compatible endpoint works: OpenAI (`https://api.openai.com/v1`), Open
 | Slack incoming webhook 🔒 | | `SLACK_WEBHOOK_URL` |
 | Discord webhook 🔒 | | `DISCORD_WEBHOOK_URL` |
 | Articles per digest (1 to 40) | 12 | `TOP_N_ARTICLES` |
+| Max articles per source (1 to 40) | 3 | |
 
 *Test connection* posts a short test message to each configured channel.
 
@@ -78,7 +79,7 @@ Any OpenAI-compatible endpoint works: OpenAI (`https://api.openai.com/v1`), Open
 | Newest items read per feed | 15 | | |
 | Articles analysed per pipeline run | 50 | | Each can cost up to two AI calls. |
 | Parallel AI calls | 3 | `MAX_CONCURRENCY` | Raise only if your provider's rate limit allows. |
-| Minimum article text (characters) | 200 | | |
+| Minimum article text (characters) | 200 | | Shorter feed entries are read from the article page (public addresses only, 2 MB, 10 s). If that fails, the article is scored from its title, and the summary says so. |
 | Delivery threshold (0 to 10) | 3.5 | `DELIVERY_THRESHOLD` | Final score below this means rejected. Check the rejected articles before changing it. |
 | Breaking-news threshold (0 to 10) | 8.0 | `BREAKING_THRESHOLD` | |
 | Duplicate similarity (0.5 to 1) | 0.92 | `NEAR_DUPLICATE_THRESHOLD` | |
@@ -137,8 +138,10 @@ The export job writes every analysed article to `data/archive.parquet` in the da
 | Setting | Effect |
 |---|---|
 | Tracked topics | Given to the AI, which scores relevance to them; also matched against the topics it extracts. |
-| Blocked keywords | An article with any of these in its title or text is rejected before any AI call. |
+| Blocked keywords | An article with any of these in its title or text is rejected before any AI call, unless it also matches a tracked or priority topic. |
 | Priority topics | Matching articles get a score boost. |
+
+Topics and keywords match whole words or phrases, with an optional plural: `LLM` matches "LLMs", and `AI` no longer matches "said".
 
 From the command line: `pulse topics show` and `pulse topics set --tracked "Python,Rust" --blocked crypto --priority CVE`.
 

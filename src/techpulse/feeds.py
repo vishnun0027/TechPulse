@@ -1,14 +1,16 @@
 """Feed fetching and parsing, URL and title normalisation."""
 
 import calendar
+import ipaddress
 import random
 import re
+import socket
 import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
-from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
 
 import feedparser
 import httpx
@@ -22,6 +24,10 @@ USER_AGENTS = [
 FETCH_TIMEOUT = httpx.Timeout(20.0)
 MAX_FEED_BYTES = 10 * 1024 * 1024
 DOMAIN_GAP_SECONDS = 2.0
+PAGE_TIMEOUT = httpx.Timeout(10.0)
+MAX_PAGE_BYTES = 2 * 1024 * 1024
+MAX_PAGE_REDIRECTS = 3
+PAGE_TEXT_LIMIT = 6000
 
 TRACKING_PARAMS = {
     "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "ref", "referrer",
@@ -132,6 +138,74 @@ def fetch(client: httpx.Client, url: str, etag: str | None = None, last_modified
             return FetchResult("error", error=f"{type(first).__name__}, then {type(e).__name__}")
     except httpx.HTTPError as e:
         return FetchResult("error", error=type(e).__name__)
+
+
+# ── Article pages (for feeds that publish only titles) ────────────────────────
+
+
+def is_public_url(url: str) -> bool:
+    """True when the URL is http(s) and every address its host resolves to is public.
+    Article links come from third-party feeds, so they must not reach the database,
+    the Docker network or cloud metadata endpoints."""
+    p = urlparse(url)
+    if p.scheme not in ("http", "https") or not p.hostname:
+        return False
+    try:
+        infos = socket.getaddrinfo(p.hostname, p.port or (443 if p.scheme == "https" else 80),
+                                   type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        return False
+    addresses = {info[4][0] for info in infos}
+    return bool(addresses) and all(ipaddress.ip_address(a.split("%", 1)[0]).is_global for a in addresses)
+
+
+def extract_article_text(html: str) -> str:
+    """Main text of an article page: <article>, else <main>, else the body, without navigation."""
+    try:
+        from bs4 import BeautifulSoup
+
+        soup = BeautifulSoup(html, "html.parser")
+        for tag in soup(["script", "style", "noscript", "nav", "header", "footer", "aside", "form", "svg"]):
+            tag.extract()
+        root = soup.find("article") or soup.find("main") or soup.body or soup
+        paragraphs = [" ".join(p.get_text(" ").split()) for p in root.find_all("p")]
+        text = " ".join(t for t in paragraphs if len(t) > 40)
+        if len(text) < 200:
+            text = " ".join(root.get_text(" ").split())
+    except Exception:  # noqa: BLE001 - fall back to a regex on malformed markup
+        text = " ".join(_TAG_RE.sub(" ", html).split())
+    return text[:PAGE_TEXT_LIMIT]
+
+
+def new_page_client() -> httpx.Client:
+    # Redirects are followed by fetch_article_text so that every hop is checked.
+    return httpx.Client(http2=True, timeout=PAGE_TIMEOUT, follow_redirects=False)
+
+
+def fetch_article_text(client: httpx.Client, url: str) -> str:
+    """Text of the article at url, or "" when it cannot be read. Never raises."""
+    headers = {"User-Agent": random.choice(USER_AGENTS), "Accept": "text/html,application/xhtml+xml;q=0.9",
+               "Accept-Language": "en-US,en;q=0.5"}
+    try:
+        for _ in range(MAX_PAGE_REDIRECTS + 1):
+            if not is_public_url(url):
+                return ""
+            with client.stream("GET", url, headers=headers) as response:
+                if response.is_redirect and response.headers.get("location"):
+                    url = urljoin(url, response.headers["location"])
+                    continue
+                if not response.is_success or "html" not in response.headers.get("content-type", ""):
+                    return ""
+                body = b""
+                for chunk in response.iter_bytes():
+                    body += chunk
+                    if len(body) > MAX_PAGE_BYTES:
+                        return ""
+                encoding = response.encoding or "utf-8"
+            return extract_article_text(body.decode(encoding, errors="replace"))
+    except (httpx.HTTPError, LookupError):
+        return ""
+    return ""
 
 
 @dataclass

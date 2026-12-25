@@ -30,7 +30,10 @@ Score from 0 to 10:
 - up to 2 points for novelty and importance
 Use the historical coverage to judge novelty: repeated news scores lower.
 The article text can contain markup fragments or boilerplate; ignore them.
+If the article text says it is not available, judge from the title alone: keep the summary to what the
+title states, start it with "From the headline:", and do not invent details, numbers or names.
 Give at most 3 topics."""
+TITLE_ONLY_NOTE = "(Not available: the feed gave only the title and the page could not be read.)"
 
 FACT_CHECK_PROMPT = """You check summaries against their source.
 Find claims, numbers or names in the summary that the source text does not support.
@@ -105,17 +108,19 @@ def _clean_score(raw: Any) -> float | None:
         return None
 
 
-def analyze(llm: LLMClient, cfg: Any, title: str, text: str, embedding_literal: str) -> Analysis:
+def analyze(llm: LLMClient, cfg: Any, title: str, text: str, embedding_literal: str,
+            title_only: bool = False) -> Analysis:
     history = format_history(related_history(embedding_literal))
     web = "Not requested."
     if cfg.research.web_search and cfg.research.tavily_api_key:
         web = web_context(title, cfg.research.tavily_api_key)
     topics = ", ".join(cfg.interests.allowed) or "general high-quality technology news"
+    article_text = f"{TITLE_ONLY_NOTE}\n{text}".strip() if title_only else text[:TEXT_LIMIT]
     data = llm.chat_json(
         [
             {"role": "system", "content": ANALYSIS_PROMPT.format(topics=topics)},
             {"role": "user", "content": f"HISTORICAL COVERAGE:\n{history}\n\nWEB CONTEXT:\n{web}\n\n"
-                                        f"ARTICLE TITLE: {title}\n\nARTICLE TEXT:\n{text[:TEXT_LIMIT]}"},
+                                        f"ARTICLE TITLE: {title}\n\nARTICLE TEXT:\n{article_text}"},
         ],
         role="research",
         temperature=0.1,
@@ -132,7 +137,7 @@ def analyze(llm: LLMClient, cfg: Any, title: str, text: str, embedding_literal: 
     result = Analysis(summary=summary[:1500], why_it_matters=why[:600], topics=_clean_topics(data.get("topics")),
                       score=score)
     if cfg.research.fact_check:
-        result.fact_check = fact_check(llm, text, result)
+        result.fact_check = fact_check(llm, f"{title}\n\n{text}" if title_only else text, result)
         if result.fact_check:
             result.why_it_matters += f" (Fact check: {result.fact_check})"
     return result

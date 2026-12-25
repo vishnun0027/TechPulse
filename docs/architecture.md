@@ -52,7 +52,7 @@ flowchart TD
 
 **Enrich** (`pipeline/enrich.py`) takes a batch of queued articles and, for each:
 
-1. Rejects text shorter than the minimum, and blocked keywords.
+1. Reads the article page when the feed text is shorter than the minimum, and scores the title alone if the page cannot be read. Rejects blocked keywords unless a tracked or priority topic also matches.
 2. Embeds the article locally (all-mpnet-base-v2, 768 dimensions) and rejects it if it is at least `near_duplicate_threshold` similar to an earlier article.
 3. Computes the heuristic score: novelty against recent articles, source quality from your feedback on that feed, topic match, priority topics, and similarity to the articles you liked minus those you disliked. A neutral 4.0 stands in for the LLM score. Articles that cannot reach the threshold even with a perfect LLM score are rejected here, which saves AI calls.
 4. Asks the LLM for a summary, a "why it matters" line, a 0 to 10 relevance score and topics (`pipeline/research.py`). Related past articles, and optionally Tavily web results, are given as context. An optional second call checks the summary against the source text.
@@ -60,7 +60,7 @@ flowchart TD
 
 Every rejection stores its reason, scores and embedding, and keeps the article text, so a rejected article can be analysed again from the Articles page. An article that raises an error three times is marked failed.
 
-**Deliver** (`pipeline/deliver.py`, `pipeline/compose.py`) selects the top articles, gives older ready articles a small boost so they are not starved, groups them into themed sections, and asks the LLM for a two-sentence introduction (the digest is sent without one if that call fails). It posts to Slack (Block Kit, up to 49 blocks) and Discord (split at 1900 characters). An article is marked delivered only if a channel accepted the message that contained it.
+**Deliver** (`pipeline/deliver.py`, `pipeline/compose.py`) selects the top articles, gives older ready articles a small boost so they are not starved, takes at most *Max articles per source* from any one feed, groups them into themed sections, and asks the LLM for a two-sentence introduction (the digest is sent without one if that call fails). It posts to Slack (Block Kit, up to 49 blocks) and Discord (split at 1900 characters). An article is marked delivered only if a channel accepted the message that contained it.
 
 ### Final score
 

@@ -1,3 +1,5 @@
+from types import SimpleNamespace as NS
+
 from techpulse.pipeline import scoring as sc
 
 
@@ -42,3 +44,21 @@ def test_cosine():
 def test_contains_any():
     assert sc.contains_any("rust is great", ["Rust"])
     assert not sc.contains_any("python", ["", "go"])
+
+
+def test_contains_any_matches_whole_words_and_plurals():
+    assert sc.contains_any("new ai model", ["AI"])
+    assert not sc.contains_any("he said it again", ["AI"])
+    assert not sc.contains_any("oscars night", ["Cars"])
+    assert not sc.contains_any("post-quantum cryptography", ["crypto"])
+    assert sc.contains_any("three llms compared", ["LLM"])
+    assert sc.contains_any("fine-tuning a machine learning model", ["Machine Learning"])
+    assert sc.contains_any("pytorch 3.0 (c++ api)", ["C++"])
+
+
+def test_tracked_topic_outweighs_blocked_keyword():
+    interests = NS(allowed=["Security"], priority=["AI"], blocked=["crypto", "cars"])
+    assert sc.is_blocked("crypto coin pumps 40%", interests)
+    assert not sc.is_blocked("security firm traces crypto theft", interests)
+    assert not sc.is_blocked("ai for self-driving cars", interests)
+    assert not sc.is_blocked("a plain story", interests)
