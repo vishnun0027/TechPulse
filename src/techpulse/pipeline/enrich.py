@@ -6,11 +6,14 @@ from typing import Any
 
 from loguru import logger
 
-from techpulse import db, embeddings
+import httpx
+
+from techpulse import db, embeddings, feeds
 from techpulse.pipeline import StageContext, StageError, research
 from techpulse.pipeline import scoring as sc
 
 MAX_ATTEMPTS = 3
+MIN_TITLE_WORDS = 4  # a title-only article needs at least this much to be worth scoring
 NOVELTY_DECAY_PER_DAY = 0.15
 NOVELTY_MATCHES = 5
 POSITIVE = ("clicked", "saved", "more_like_this")
@@ -96,19 +99,33 @@ def _reject(article_id: str, reason: str, score: float | None = None, q: str | N
     return "rejected"
 
 
-def process(ctx: StageContext, signals: BatchSignals, row: dict) -> str:
+def fill_thin_content(article_id: str, url: str | None, content: str, min_chars: int,
+                      page_client: httpx.Client | None) -> str:
+    """Feeds that publish only a title or a teaser get the article page's text instead."""
+    if len(content) >= min_chars or page_client is None or not url:
+        return content
+    page = feeds.fetch_article_text(page_client, url)
+    if len(page) <= len(content):
+        return content
+    db.execute("UPDATE techpulse.articles SET content = %s WHERE id = %s", (page, article_id))
+    return page
+
+
+def process(ctx: StageContext, signals: BatchSignals, row: dict, page_client: httpx.Client | None = None) -> str:
     """Returns ready, rejected, error or skipped. Never raises."""
     if ctx.stopping():
         return "skipped"
     cfg = ctx.cfg
     p = cfg.pipeline
     article_id, title = str(row["id"]), row["title"]
-    content = row.get("content") or ""
-    text_lower = f"{title} {content}".lower()
     try:
-        if len(content) < p.min_content_chars:
-            return _reject(article_id, f"too short ({len(content)} characters)")
-        if sc.contains_any(text_lower, cfg.interests.blocked):
+        content = fill_thin_content(article_id, row.get("url"), row.get("content") or "", p.min_content_chars,
+                                    page_client)
+        title_only = len(content) < p.min_content_chars
+        if title_only and len(title.split()) < MIN_TITLE_WORDS:
+            return _reject(article_id, f"too short ({len(content)} characters, page unreadable)")
+        text_lower = f"{title} {content}".lower()
+        if sc.is_blocked(text_lower, cfg.interests):
             return _reject(article_id, "blocked keyword")
 
         q = db.vector_literal(embeddings.embed(content or title))
@@ -131,14 +148,18 @@ def process(ctx: StageContext, signals: BatchSignals, row: dict) -> str:
         if heuristic < p.delivery_threshold:
             return _reject(article_id, "low heuristic score", heuristic, q, signals_extra)
 
-        analysis = research.analyze(ctx.get_llm(), cfg, title, content, q)
+        analysis = research.analyze(ctx.get_llm(), cfg, title, content, q, title_only=title_only)
         topics_lower = {t.lower() for t in analysis.topics}
+        topic_priority = bool(topics_lower & {t.lower() for t in cfg.interests.priority})
+        topic_tracked = bool(topics_lower & {t.lower() for t in cfg.interests.allowed})
         final = sc.compute_final_score(sc.RankSignals(
             base_relevance=analysis.score, novelty_score=nov, source_quality=quality,
             topic_match=sc.topic_match(analysis.topics, cfg.interests.allowed),
-            priority_boost=1.0 if topics_lower & {t.lower() for t in cfg.interests.priority} or priority_hit else 0.0,
+            priority_boost=1.0 if topic_priority or priority_hit else 0.0,
             semantic_interest_score=interest,
-            is_blocked=bool(topics_lower & {t.lower() for t in cfg.interests.blocked}),
+            # As with keywords, a tracked or priority topic outweighs a blocked one.
+            is_blocked=bool(topics_lower & {t.lower() for t in cfg.interests.blocked})
+            and not (topic_tracked or topic_priority or tracked_hit or priority_hit),
         ))
         signals_extra["llm"] = analysis.score
         if final < p.delivery_threshold:
@@ -177,7 +198,7 @@ def run(ctx: StageContext) -> dict[str, Any]:
     if not ctx.get_llm().configured:
         raise EnrichmentError("No AI provider is configured; articles stay queued")
     rows = db.fetch_all(
-        """SELECT id, feed_id, title, content FROM techpulse.articles
+        """SELECT id, feed_id, url, title, content FROM techpulse.articles
             WHERE status = 'queued' ORDER BY created_at, id LIMIT %s""",
         (ctx.cfg.pipeline.batch_size,),
     )
@@ -190,8 +211,9 @@ def run(ctx: StageContext) -> dict[str, Any]:
     embeddings.get_model()  # load once before the threads start
     signals = load_batch_signals()
     logger.info(f"Enriching {len(rows)} articles with {ctx.cfg.pipeline.max_concurrency} parallel calls")
-    with ThreadPoolExecutor(max_workers=ctx.cfg.pipeline.max_concurrency) as pool:
-        outcomes = list(pool.map(lambda r: process(ctx, signals, r), rows))
+    with feeds.new_page_client() as page_client, \
+            ThreadPoolExecutor(max_workers=ctx.cfg.pipeline.max_concurrency) as pool:
+        outcomes = list(pool.map(lambda r: process(ctx, signals, r, page_client), rows))
     for outcome in outcomes:
         stats[outcome] += 1
     logger.info(f"Enrichment finished: {stats}")

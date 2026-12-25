@@ -9,7 +9,7 @@ from loguru import logger
 
 from techpulse import db, feeds
 from techpulse.pipeline import StageContext, StageError
-from techpulse.pipeline.scoring import contains_any
+from techpulse.pipeline.scoring import is_blocked as blocked_by
 
 FETCH_WORKERS = 6
 CONTENT_LIMIT = 6000
@@ -42,14 +42,14 @@ def _update_feed(feed_id: int, result: feeds.FetchResult, status: str, error: st
     )
 
 
-def store_entries(feed: dict, parsed: feeds.ParsedFeed, cutoff: datetime, blocked: list[str]) -> dict[str, int]:
+def store_entries(feed: dict, parsed: feeds.ParsedFeed, cutoff: datetime, interests: Any) -> dict[str, int]:
     counts = {"queued": 0, "blocked": 0, "known": 0, "old": 0}
     for entry in parsed.entries:
         if entry.published_at and entry.published_at < cutoff:
             counts["old"] += 1
             continue
         content = feeds.clean_html(entry.content)[:CONTENT_LIMIT]
-        is_blocked = contains_any((entry.title + " " + content[:300]).lower(), blocked)
+        is_blocked = blocked_by((entry.title + " " + content[:300]).lower(), interests)
         key = feeds.title_key(entry.title)
         params = {
             "feed_id": feed["id"],
@@ -95,7 +95,7 @@ def collect_feed(ctx: StageContext, client: httpx.Client, throttle: feeds.Domain
         _update_feed(feed["id"], result, "empty", "No entries found; is this an RSS or Atom feed?")
         logger.warning(f"[{feed['name']}] no entries")
         return {"status": "empty"}
-    counts = store_entries(feed, parsed, cutoff, ctx.cfg.interests.blocked)
+    counts = store_entries(feed, parsed, cutoff, ctx.cfg.interests)
     _update_feed(feed["id"], result, "ok", None)
     logger.info(f"[{feed['name']}] {counts['queued']} new, {counts['known']} known, "
                 f"{counts['blocked']} blocked, {counts['old']} old")

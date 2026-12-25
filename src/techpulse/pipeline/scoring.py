@@ -1,7 +1,10 @@
 """Ranking formula. Weights are deliberately not user settings."""
 
+import functools
 import math
+import re
 from dataclasses import dataclass
+from typing import Any
 
 WEIGHTS = {
     "base_relevance": 0.30,
@@ -48,8 +51,22 @@ def topic_match(article_topics: list[str], tracked: list[str]) -> float:
     return round(len(a & b) / len(a | b), 4)
 
 
+@functools.lru_cache(maxsize=512)
+def _word_pattern(word: str) -> re.Pattern[str]:
+    # Whole words or phrases, with an optional plural: "LLM" matches "LLMs" but "AI" no longer matches "said".
+    return re.compile(r"(?<![a-z0-9])" + re.escape(word.lower()) + r"(?:s|es)?(?![a-z0-9])")
+
+
 def contains_any(text_lower: str, words: list[str]) -> bool:
-    return any(w.lower() in text_lower for w in words if w)
+    return any(_word_pattern(w.strip()).search(text_lower) for w in words if w and w.strip())
+
+
+def is_blocked(text_lower: str, interests: Any) -> bool:
+    """A blocked keyword rejects an article unless it also matches a tracked or priority topic,
+    so "crypto" blocks coin news but not a security story about crypto theft when Security is tracked."""
+    if not contains_any(text_lower, interests.blocked):
+        return False
+    return not contains_any(text_lower, [*interests.allowed, *interests.priority])
 
 
 def cosine(u: list[float] | None, v: list[float] | None) -> float:

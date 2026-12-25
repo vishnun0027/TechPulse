@@ -73,3 +73,9 @@ def test_upcoming_hides_disabled_and_unready_jobs():
     up = jobs.upcoming(schedule(export_enabled=True), datetime(2026, 12, 22, 10, 30, tzinfo=timezone.utc))
     assert up["export"] is None  # no token or repository
     assert up["pipeline"] == datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
+
+
+def test_cap_per_source_keeps_best_of_each_source_in_order():
+    ranked = [{"id": i, "source": src} for i, src in enumerate(["dev.to", "Dev.to", "HN", "dev.to", "dev.to", "HN"])]
+    assert [a["id"] for a in compose.cap_per_source(ranked, 2)] == [0, 1, 2, 5]
+    assert compose.cap_per_source(ranked, 40) == ranked

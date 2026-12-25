@@ -46,6 +46,14 @@ def feed_server(monkeypatch):
     return state
 
 
+@pytest.fixture(autouse=True)
+def article_pages(monkeypatch):
+    """Article pages enrich may fetch for thin feed entries; never the network."""
+    pages: dict[str, str] = {}
+    monkeypatch.setattr(feeds, "fetch_article_text", lambda client, url: pages.get(url, ""))
+    return pages
+
+
 def add_feed(db, name, url):
     return db.fetch_one("INSERT INTO techpulse.feeds (name, url) VALUES (%s, %s) RETURNING id", (name, url))["id"]
 
@@ -140,6 +148,46 @@ def test_enrich_rejects_short_blocked_and_duplicate_articles(clean_db, fake_llm)
     assert rows["Tiny"]["reject_reason"].startswith("too short")
     assert rows["Has banned word"]["reject_reason"] == "blocked keyword"
     assert rows["Same story again"]["reject_reason"].startswith("duplicate")
+
+
+def test_thin_entries_use_the_article_page_or_the_title(clean_db, fake_llm, article_pages):
+    queue(clean_db, "Gemini 4 is helping scientists plan experiments", "")
+    queue(clean_db, "Lyria 4 turns music generation into co-production", "")
+    article_pages["https://x.example/gemini4ishelpingscientistsplanexperiments"] = distinct("gem")
+    llm = fake_llm()
+    stats = enrich.run(ctx(llm))
+    assert stats["ready"] == 2
+    rows = articles(clean_db)
+    assert rows["Gemini 4 is helping scientists plan experiments"]["content"] == distinct("gem")
+    assert rows["Lyria 4 turns music generation into co-production"]["content"] == ""
+    prompts = [m for m in llm.prompts if "Lyria 4" in m]
+    assert prompts and "Not available" in prompts[0]
+    assert not [m for m in llm.prompts if "Gemini 4" in m and "Not available" in m]
+
+
+def test_tracked_topic_rescues_a_blocked_keyword(clean_db, fake_llm):
+    queue(clean_db, "Security researchers trace crypto theft", "security crypto " + distinct("sec"))
+    queue(clean_db, "Crypto coin pumps again", "crypto " + distinct("coin"))
+    queue(clean_db, "Rust compiler release", "rust " + distinct("rs"))
+    llm = fake_llm(analysis={"Rust compiler": {"score": 9.0, "summary": "S", "why_it_matters": "W",
+                                               "topics": ["Rust", "Crypto"]}})
+    enrich.run(ctx(llm, interests={"allowed": ["Security", "Rust"], "blocked": ["crypto"]}))
+    rows = articles(clean_db)
+    assert rows["Security researchers trace crypto theft"]["status"] == "ready"
+    assert rows["Crypto coin pumps again"]["reject_reason"] == "blocked keyword"
+    # An LLM topic on the blocked list no longer zeroes a story that matches a tracked topic.
+    assert rows["Rust compiler release"]["status"] == "ready"
+
+
+def test_digest_takes_at_most_max_per_source(clean_db, fake_llm):
+    from techpulse.pipeline import compose
+    for i in range(5):
+        queue(clean_db, f"Busy feed story {i}", distinct(f"busy{i}z"))
+    queue(clean_db, "Quiet feed story", distinct("quiet"))
+    clean_db.execute("UPDATE techpulse.articles SET source = 'Quiet' WHERE title = 'Quiet feed story'")
+    enrich.run(ctx(fake_llm()))
+    picked = compose.compose(ctx(delivery={"max_per_source": 2}).cfg, None).articles
+    assert sorted(a["source"] for a in picked) == ["Quiet", "Src", "Src"]
 
 
 def test_failing_articles_retry_then_fail_without_blocking_others(clean_db, fake_llm):

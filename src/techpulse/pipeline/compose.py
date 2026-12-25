@@ -58,7 +58,19 @@ def with_seniority_boost(articles: list[dict], now: datetime | None = None) -> l
     return sorted(articles, key=lambda a: a["virtual_score"], reverse=True)
 
 
-def select_articles(threshold: float, limit: int) -> list[dict]:
+def cap_per_source(articles: list[dict], per_source: int) -> list[dict]:
+    """Keeps the best per_source articles of each source, in the given order."""
+    taken: dict[str, int] = {}
+    out = []
+    for a in articles:
+        source = (a.get("source") or "").lower()
+        if taken.get(source, 0) < per_source:
+            taken[source] = taken.get(source, 0) + 1
+            out.append(a)
+    return out
+
+
+def select_articles(threshold: float, limit: int, per_source: int | None = None) -> list[dict]:
     rows = db.fetch_all(
         """SELECT id, url, title, summary, why_it_matters, score, source, topics, processed_at
              FROM techpulse.articles
@@ -67,7 +79,8 @@ def select_articles(threshold: float, limit: int) -> list[dict]:
             LIMIT %s""",
         (threshold, CANDIDATE_LIMIT),
     )
-    return with_seniority_boost(rows)[:limit]
+    ranked = with_seniority_boost(rows)
+    return (cap_per_source(ranked, per_source) if per_source else ranked)[:limit]
 
 
 def write_intro(llm: Any, articles: list[dict]) -> str | None:
@@ -89,7 +102,7 @@ def write_intro(llm: Any, articles: list[dict]) -> str | None:
 
 
 def compose(cfg: Any, llm: Any) -> Digest:
-    articles = select_articles(cfg.pipeline.delivery_threshold, cfg.delivery.digest_size)
+    articles = select_articles(cfg.pipeline.delivery_threshold, cfg.delivery.digest_size, cfg.delivery.max_per_source)
     if not articles:
         return Digest(sections={}, intro=None, articles=[])
     intro = write_intro(llm, articles) if llm is not None and llm.configured else None

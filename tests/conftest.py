@@ -93,6 +93,7 @@ class FakeLLM:
         self.fail_titles = fail_titles
         self.intro = intro
         self.calls = []
+        self.prompts = []
 
     def chat(self, messages, role="research", temperature=0.2, purpose="chat", max_tokens=None):
         self.calls.append(purpose)
@@ -107,6 +108,7 @@ class FakeLLM:
         if purpose == "fact_check":
             return {"unsupported": False}
         text = messages[-1]["content"]
+        self.prompts.append(text)
         for title in self.fail_titles:
             if title in text:
                 from techpulse.llm import LLMError

@@ -1,5 +1,8 @@
 from datetime import timezone
 
+import httpx
+import pytest
+
 from techpulse import feeds
 
 RSS = """<?xml version="1.0"?><rss version="2.0"><channel><title>Example Feed</title>
@@ -73,3 +76,61 @@ def test_fetch_conditional_and_errors():
         assert feeds.fetch(client, "https://example.com/feed", etag='"v1"').status == "not_modified"
         missing = feeds.fetch(client, "https://example.com/missing")
         assert missing.status == "error" and missing.error == "HTTP 404"
+
+
+ARTICLE_HTML = """<html><head><title>T</title><script>var x = 1;</script></head><body>
+<nav>Home | Blog | About us and a long menu line that should not be included</nav>
+<article><h1>Gemini 4 helps scientists</h1>
+<p>Researchers used the model to plan experiments across three labs and cut the design time in half.</p>
+<p>The team released the evaluation harness and the prompts so others can reproduce the results, along with the raw lab notes from every run.</p>
+</article><footer>Copyright notice that is long enough to count as a paragraph if it were one</footer>
+</body></html>"""
+
+
+def test_extract_article_text_prefers_article_paragraphs():
+    text = feeds.extract_article_text(ARTICLE_HTML)
+    assert text.startswith("Researchers used the model")
+    assert "evaluation harness" in text
+    assert "menu" not in text and "Copyright" not in text and "var x" not in text
+
+
+@pytest.mark.parametrize("url", [
+    "http://127.0.0.1/admin", "http://localhost:8089/", "http://10.0.0.5/", "http://169.254.169.254/latest",
+    "http://[::1]/", "ftp://example.com/file", "javascript:alert(1)", "https:///nohost",
+])
+def test_is_public_url_rejects_private_and_odd_urls(url):
+    assert not feeds.is_public_url(url)
+
+
+def test_is_public_url_accepts_public_addresses(monkeypatch):
+    monkeypatch.setattr(feeds.socket, "getaddrinfo", lambda *a, **k: [(2, 1, 6, "", ("142.250.1.1", 443))])
+    assert feeds.is_public_url("https://blog.example/post")
+    monkeypatch.setattr(feeds.socket, "getaddrinfo",
+                        lambda *a, **k: [(2, 1, 6, "", ("142.250.1.1", 443)), (2, 1, 6, "", ("10.0.0.1", 443))])
+    assert not feeds.is_public_url("https://blog.example/post")
+
+
+def _page_client(routes):
+    def handler(request):
+        status, headers, body = routes.get(str(request.url), (404, {}, b""))
+        return httpx.Response(status, headers=headers, content=body)
+    return httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=False)
+
+
+def test_fetch_article_text_follows_checked_redirects(monkeypatch):
+    checked = []
+    monkeypatch.setattr(feeds, "is_public_url", lambda u: checked.append(u) or "internal" not in u)
+    html = {"content-type": "text/html; charset=utf-8"}
+    client = _page_client({
+        "https://a.example/p": (301, {"location": "/q"}, b""),
+        "https://a.example/q": (200, html, ARTICLE_HTML.encode()),
+        "https://a.example/to-internal": (302, {"location": "http://internal.example/secret"}, b""),
+        "https://a.example/pdf": (200, {"content-type": "application/pdf"}, b"%PDF"),
+        "https://a.example/huge": (200, html, b"<p>" + b"x" * (feeds.MAX_PAGE_BYTES + 10) + b"</p>"),
+    })
+    assert "evaluation harness" in feeds.fetch_article_text(client, "https://a.example/p")
+    assert checked[:2] == ["https://a.example/p", "https://a.example/q"]
+    assert feeds.fetch_article_text(client, "https://a.example/to-internal") == ""
+    assert feeds.fetch_article_text(client, "https://a.example/pdf") == ""
+    assert feeds.fetch_article_text(client, "https://a.example/huge") == ""
+    assert feeds.fetch_article_text(client, "https://a.example/missing") == ""
