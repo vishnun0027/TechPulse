@@ -15,6 +15,7 @@ version = "2.0.0"
 description = "Personal, self-hosted tech news pipeline: collects feeds, ranks them with embeddings and an LLM, and delivers digests to Slack or Discord."
 readme = "README.md"
 requires-python = ">=3.12"
+license = "MIT"
 dependencies = [
     "beautifulsoup4>=4.14.3",
     "brotli>=1.2.0",
