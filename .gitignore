@@ -26,3 +26,6 @@ secrets/
 backups/
 *.dump
 tests/.heartbeat-test
+
+# macOS
+.DS_Store

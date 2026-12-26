@@ -49,3 +49,7 @@ To reach the UI from elsewhere, put Cloudflare Tunnel or a reverse proxy with HT
 - [Configuration](docs/configuration.md): every setting, environment variables, and how values are resolved.
 - [Operations](docs/operations.md): deployment, upgrading from 1.x, backups, monitoring and troubleshooting.
 - [Execution plan](EXECUTION_PLAN.md): the architecture review behind version 2.
+
+## License
+
+Released under the [MIT License](LICENSE).
